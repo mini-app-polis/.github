@@ -62,6 +62,10 @@ on:
         description: "Python profiles: appended to the integration stage's pytest."
         type: string
         default: ""
+      integration-commands:
+        description: "Python profiles: shell commands the integration stage runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in POSTGRES_CONTAINER_ID) and Node at node-version with corepack are there. For a repository's extra checks that need the database (a schema check, a black-box suite against the running app). Empty runs none."
+        type: string
+        default: ""
       postgres-image:
         description: "A Postgres image for the integration stage's service container, by exact tag or digest (pgvector/pgvector:pg16). Empty starts none."
         type: string
@@ -334,9 +338,27 @@ jobs:
             python)
               # The integration tests are their own stage, with the services
               # they need, so the unit run leaves their directory out.
+              # pytest's --ignore does not drop a path it was asked to
+              # collect, and pyproject's testpaths are such paths, so when
+              # they name the integration directory the others are named on
+              # the command line instead.
               args="${UNIT_ARGS}"
               if [ -n "${INTEGRATION_TESTS}" ] && [ -d "${INTEGRATION_TESTS}" ]; then
-                args="--ignore=${INTEGRATION_TESTS} ${args}"
+                others="$(python3 - "${INTEGRATION_TESTS}" <<'PY'
+          import os, sys, tomllib
+          try:
+              with open("pyproject.toml", "rb") as f:
+                  paths = tomllib.load(f)["tool"]["pytest"]["ini_options"]["testpaths"]
+          except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError):
+              sys.exit(0)
+          if isinstance(paths, str):
+              paths = paths.split()
+          skip = os.path.normpath(sys.argv[1])
+          if skip in {os.path.normpath(p) for p in paths}:
+              print(" ".join(p for p in paths if os.path.normpath(p) != skip))
+          PY
+                )"
+                args="--ignore=${INTEGRATION_TESTS} ${others:+${others} }${args}"
               fi
               { echo "run=true"; echo "pytest-args=${args}"; } >> "$GITHUB_OUTPUT" ;;
             node)
@@ -514,6 +536,25 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
           python-version: ${{ inputs.python-version }}
           pytest-args: ${{ steps.plan.outputs.pytest-args }}
+
+      # The repository's extra checks, after its pytest and beside the same
+      # database (README, "Extension points").
+      - name: Set up Node for the extra checks
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python' && inputs.integration-commands != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Extra integration checks (Python)
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python' && inputs.integration-commands != ''
+        env:
+          COMMANDS: ${{ inputs.integration-commands }}
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          fence='```'
+          printf -- '- the extra checks (integration-commands):\n\n%s\n%s\n%s\n' "${fence}" "${COMMANDS}" "${fence}" >> "${RUNNER_TEMP}/stage-notes.md"
+          bash -euo pipefail -c "${COMMANDS}"
 
       - name: Set up pnpm
         if: steps.plan.outputs.pm == 'pnpm'

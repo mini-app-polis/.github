@@ -51,10 +51,10 @@
 #
 # The inputs are the stage workflows' own, by the same names and with the
 # same defaults; each stage's description says what an input means. Where a
-# deploy target differs per environment, the plain name is production's and
-# `-development` names development's. A python-service Lambda with no
-# lambda-function-name-development has no development function: deploy and
-# verify skip development and say so.
+# deploy target or a site's build-time values differ per environment, the
+# plain name is production's and `-development` names development's. A
+# python-service Lambda with no lambda-function-name-development has no
+# development function: deploy and verify skip development and say so.
 #
 # The stage workflows are named with `$/`, which resolves to this repository
 # at the commit of this file, so a caller pinned to a tag runs every stage
@@ -92,6 +92,10 @@ on:
         default: "tests/integration"
       integration-pytest-args:
         description: "Python profiles: appended to the integration stage's pytest."
+        type: string
+        default: ""
+      integration-commands:
+        description: "Python profiles: shell commands the integration stage runs after its pytest, beside its Postgres service container."
         type: string
         default: ""
       postgres-image:
@@ -143,6 +147,14 @@ on:
         description: "astro-site: where the build script writes the site."
         type: string
         default: "dist"
+      site-build-env:
+        description: "astro-site: the production build's environment, NAME=value a line, for values the site bakes in at build time. Never secrets."
+        type: string
+        default: ""
+      site-build-env-development:
+        description: "As site-build-env, for every build not on main: development's, and pull requests'."
+        type: string
+        default: ""
       dockerfile:
         description: "api-service: the image's Dockerfile."
         type: string
@@ -259,6 +271,7 @@ jobs:
       unit-pytest-args: ${{ inputs.unit-pytest-args }}
       integration-tests: ${{ inputs.integration-tests }}
       integration-pytest-args: ${{ inputs.integration-pytest-args }}
+      integration-commands: ${{ inputs.integration-commands }}
       postgres-image: ${{ inputs.postgres-image }}
       postgres-database: ${{ inputs.postgres-database }}
       terraform-dir: ${{ inputs.terraform-dir }}
@@ -283,6 +296,9 @@ jobs:
       node-version: ${{ inputs.node-version }}
       build-script: ${{ inputs.build-script }}
       site-dir: ${{ inputs.site-dir }}
+      # Built once per run, for the environment the run deploys to: main's
+      # build is production's, every other one development's.
+      site-build-env: ${{ github.ref == 'refs/heads/main' && inputs.site-build-env || (github.ref != 'refs/heads/main' && inputs.site-build-env-development) || '' }}
       dockerfile: ${{ inputs.dockerfile }}
       lambda-handler: ${{ inputs.lambda-handler }}
       lambda-architecture: ${{ inputs.lambda-architecture }}

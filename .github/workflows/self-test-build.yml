@@ -4,7 +4,8 @@
 # calls keeps only one leg's outputs, and each check here needs its own
 # fixture's.
 #
-#   first    stages-build.yml on the fixture.
+#   first    stages-build.yml on the fixture. The astro-site fixture's build
+#            fails unless site-build-env reached it.
 #   again    stages-build.yml on the same commit. It must take the artifact
 #            already in the run, not rebuild it, and report the same digest
 #            (README, "Running a stage twice").
@@ -69,6 +70,8 @@ jobs:
       working-directory: fixtures/${{ inputs.profile }}
       lambda-handler: ${{ inputs.lambda-handler }}
       lambda-trigger: ${{ inputs.lambda-trigger }}
+      # The astro-site fixture's build fails unless this reaches it.
+      site-build-env: FIXTURE_SITE_VALUE=from-site-build-env
 
   again:
     needs: first
@@ -80,6 +83,8 @@ jobs:
       working-directory: fixtures/${{ inputs.profile }}
       lambda-handler: ${{ inputs.lambda-handler }}
       lambda-trigger: ${{ inputs.lambda-trigger }}
+      # The astro-site fixture's build fails unless this reaches it.
+      site-build-env: FIXTURE_SITE_VALUE=from-site-build-env
 
   consume:
     needs: [first, again]
