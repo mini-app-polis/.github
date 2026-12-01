@@ -8,6 +8,8 @@
 #                    reports this version, or the version its build declares
 #   python-service   the Lambda function: Active, its last update
 #                    Successful, and its code the artifact's zip (CodeSha256)
+#                    (nothing in development when there is no development
+#                    function)
 #   astro-site       the site at `url` answers, and the deployment Pages
 #                    serves carries this version and this artifact
 #   python-library,  the published version resolves on PyPI or npm; in
@@ -154,7 +156,7 @@ on:
         type: string
         default: ""
       lambda-function-name:
-        description: "python-service: the function, for this environment."
+        description: "python-service: the function, for this environment. Empty in development: there is no development function, and the stage skips and says so."
         type: string
         default: ""
       pages-project:
@@ -241,10 +243,13 @@ jobs:
           reason=""
           case "${PROFILE}" in
             python-service)
-              if [ -n "${HANDLER}" ]; then kind=lambda
-              else
+              if [ -z "${HANDLER}" ]; then
                 kind=none
                 reason="No lambda-handler: the deploy stage deployed nothing for this python-service, so there is nothing to verify."
+              elif [ "${TARGET}" = live ] && [ "${ENVIRONMENT}" = development ] && [ -z "${FUNCTION}" ]; then
+                kind=none
+                reason="No lambda-function-name for development: this Lambda has no development function, so the deploy stage deployed nothing there to verify."
+              else kind=lambda
               fi ;;
             api-service) kind=railway ;;
             astro-site) kind=pages ;;

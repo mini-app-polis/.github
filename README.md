@@ -1,10 +1,13 @@
 # .github
 
 Org-wide GitHub configuration for **mini-app-polis**. Reusable
-workflows, one per stage of a repo's `ci.yml` (ecosystem-standards CD-026):
+workflows, one per stage of a repo's `ci.yml` (ecosystem-standards CD-026).
+A repository on the canonical pipeline calls one of them, `pipeline.yml`,
+which runs the stages below as its jobs (see The canonical pipeline):
 
 | Stage | Workflow |
 |---|---|
+| every stage below | `pipeline.yml` — the canonical pipeline, the one workflow a repository's `ci.yml` calls |
 | `security` | `security.yml` — the fleet's shared security controls |
 | `test` | `python-test.yml` — lock check, lint, format and tests for a uv repo |
 | `lint`, `unit`, `integration`, `contract`, `security`, gated by `test` | `stages-test.yml` — the canonical pipeline's stages before `build`, for any profile (see Test stages) |
@@ -68,21 +71,56 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    branches: [main, dev]
-  merge_group:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: Release tag to finish (set by the release reconciler)
-        type: string
-        required: false
+permissions:
+  contents: read
 jobs:
   pipeline:
-    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v4 # the current major in pipeline.yaml
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+      packages: write
+      statuses: write
+    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3 # v<current_major> in pipeline.yaml
     with:
       profile: python-service
+      lambda-handler: watcher_cog.handler.lambda_handler
+      lambda-architecture: arm64
+      lambda-trigger: schedule
+      aws-role-arn: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      aws-region: ${{ vars.AWS_REGION }}
+      lambda-function-name: ${{ vars.AWS_FUNCTION_NAME }}
     secrets: inherit
 ```
+
+That is the caller's whole contract with the pipeline:
+
+- **Inputs.** `pipeline.yml` takes the stage workflows' inputs under the
+  same names and with the same defaults, and passes each stage the ones it
+  takes, so each stage's section below says what an input means. Where a
+  deploy target differs per environment, the plain name is production's and
+  a `-development` suffix names development's: `lambda-function-name` and
+  `lambda-function-name-development`, `aws-role-arn` and
+  `aws-role-arn-development` (empty: `aws-role-arn`), `url` and
+  `url-development`. The caller passes repository variables in as inputs
+  (`${{ vars.AWS_FUNCTION_NAME }}`); `pipeline.yml` reads no `vars`.
+- **Secrets.** `secrets: inherit`, so the repository's and the
+  organisation's secrets reach `pipeline.yml`, which passes each stage its
+  own: `PROMOTE_APP_CLIENT_ID` and `PROMOTE_APP_PRIVATE_KEY` to `release`
+  (it pushes as the promote App), `CI_VALIDATOR_API_KEY` to the evaluation
+  stages, `DISCORD_WEBHOOK_URL_ERRORS` to `verify`,
+  `CONTRACT_SUITE_API_KEY` to `contract`, `RAILWAY_TOKEN` and
+  `RAILWAY_TOKEN_DEVELOPMENT` to an `api-service` deploy, and
+  `CLOUDFLARE_PAGES_API_TOKEN` to an `astro-site` deploy and verify.
+- **Permissions.** The `pipeline` job grants the union of what the stages
+  ask for, above, whatever the profile: GitHub checks a reusable workflow's
+  permissions before any job's `if`. Each job inside `pipeline.yml` is
+  granted only its own.
+
+In the run every job's name starts with `pipeline / `: the gate is
+`pipeline / stages / test`, the deploy stage's first job
+`pipeline / deploy / plan`.
 
 Branch flow stays outside the run, as today: `promote.yml` keeps a
 `dev` → `main` pull request open, `automerge.yml` merges a pull request
@@ -103,7 +141,7 @@ separate workflows.
 | Test gate | `test` | every event | `lint`, `unit`, `integration`, `contract`, `security` | `build` |
 | Build | `build` | every event | `test` | everything after it |
 | Pre-release evaluation | `evaluate-pre` | push to `main` | `build` | `release` |
-| Release | `release` | push to `main`, and `workflow_dispatch` with `ref` | `evaluate-pre` | `deploy` on `main` |
+| Release | `release` | push to `main` | `build`, `evaluate-pre` | `deploy` on `main` |
 | Deploy | `deploy` | push to `dev` (development), push to `main` when `release` published (production) | `build`, and `release` on `main` | `verify` |
 | Post-deploy verify | `verify` | wherever `deploy` ran | `deploy` | `evaluate-post` |
 | Post-release evaluation | `evaluate-post` | push to `main` when `release` published | `verify`, `release` | — |
@@ -117,7 +155,9 @@ stages are added. Those six jobs are one reusable workflow,
 `stages-test.yml`, which `pipeline.yml` calls as one job (see Test stages).
 
 On `dev`, a commit is built, tested, deployed to development and verified
-there. On `main`, a commit is built and tested again, evaluated before
+there. A target with no development environment (a Lambda with no
+`lambda-function-name-development`) has `deploy` and `verify` skip
+development and say so. On `main`, a commit is built and tested again, evaluated before
 release, released, deployed to production behind the `production`
 environment, verified and evaluated after release. A pull request runs the
 stages up to `build` and deploys nothing.
@@ -140,7 +180,7 @@ decides on the evaluation it asked for (see Evaluation stages).
 | `security` | the commit; the profile's language and package manager | findings in the job summary | it changes nothing outside the run |
 | `build` | the commit; the profile's build | `artifact-name`, `artifact-digest`; the artifact (wheel, Lambda zip, container image or site bundle) and its SBOM, kept with the run | an artifact for this commit already in the run is reused, not rebuilt: it is checked against its seal and reported with the same digest |
 | `evaluate-pre` | `repo`, `sha`, `phase: pre-release` | `result` (`pass`, `blocked`, `timeout`, `unsupported` or `not-requested`); the evaluation's ids, `message-id` (the request) and `run-id` (the run its findings are filed under); the findings in the job summary | it only asks for an evaluation and reads it: a re-run asks again and decides on the newest evaluation of (repo, sha, phase) that started after its own request. The API does not yet answer a repeated request with the evaluation it already has, so a re-run costs a second evaluation, filed under its own run |
-| `release` | the commit, or `ref` from the reconciler | `published` (true or false), `version`, `tag`, `sha` | a tag already on this commit, or a release commit pushed on top of it, is this commit's release: the stage does not run semantic-release, finishes what is missing (the tag, the GitHub release, the major tag) and reports `published`, so the package publish and the fleet notice that run on it finish too, rather than cutting another. It cuts a release on `main` only |
+| `release` | the commit | `published` (true or false), `version`, `tag`, `sha` | a tag already on this commit, or a release commit pushed on top of it, is this commit's release: the stage does not run semantic-release, finishes what is missing (the tag, the GitHub release, the major tag) and reports `published`, so the package publish and the fleet notice that run on it finish too, rather than cutting another. It cuts a release on `main` only |
 | `deploy` | `artifact-name`, `artifact-digest`, `environment` (`development` or `production`), `version` | `deployed-version`, `deployed` | it reads what the target runs first and skips when that is already this version; a failed deploy re-runs on its own and takes the same artifact by digest |
 | `verify` | `environment`, `version` (deploy's `deployed-version`), `build-version`, `sha` (release's `sha` in production), the profile's check | `verified` (`true`, `false`, or `skipped` when the profile has nothing to verify); a commit status, `pipeline/verify (<environment>)`, on `sha` | it only reads the target, and its record is a commit status, of which the newest of a context is the one that counts |
 | `evaluate-post` | `repo`, `version`, `sha` and `published` from `release`'s outputs, `phase: post-release` | `result` (`requested`, `not-requested`, or `skipped` when nothing was published); `message-id` | it only asks: a re-run asks again, and the second evaluation of (repo, sha, phase) is filed under its own run, which Pipeline Health shows in place of the first |
@@ -161,8 +201,8 @@ that adds a job without `timeout-minutes`.
 
 A profile is a set of inputs: which stages have work, with what tools,
 producing what artifact, deployed where, verified how. A repository names
-its profile in its caller; `pipeline.yml` holds each profile's defaults,
-and the repository's inputs override them.
+its profile in its caller; the stages resolve what the profile means, and
+the repository's inputs override their defaults.
 
 | Profile | Tooling | Integration and contract | Artifact | Deploy | Verify |
 |---|---|---|---|---|---|
@@ -285,9 +325,9 @@ one or the other.
 
 #### How pipeline.yml composes them
 
-`pipeline.yml` does not exist yet. When it does, it calls this workflow as
-one job, with `$/` so a caller pinned to a tag runs the stages from that
-same tag, and `build` (see Build stage) needs it:
+`pipeline.yml` calls this workflow as one job, with `$/` so a caller
+pinned to a tag runs the stages from that same tag, and `build` (see Build
+stage) needs it:
 
 ```yaml
 jobs:
@@ -295,8 +335,7 @@ jobs:
     uses: $/.github/workflows/stages-test.yml
     with:
       profile: ${{ inputs.profile }}
-      # The profile's defaults, which the repository's inputs override:
-      # for api-service, postgres-image: pgvector/pgvector:pg16.
+      # and every other stages-test.yml input, by the same name
     secrets:
       CONTRACT_SUITE_API_KEY: ${{ secrets.CONTRACT_SUITE_API_KEY }}
   build:
@@ -306,9 +345,10 @@ jobs:
       profile: ${{ inputs.profile }}
 ```
 
-In a repository's run the gate then reports as `pipeline / stages / test`,
-the name its ruleset requires. Until then a repository may call
-`stages-test.yml` directly, as in the comment at the top of that file.
+In a repository's run the gate reports as `pipeline / stages / test`.
+`stages-test.yml` can also be called on its own, as in the comment at the
+top of that file; a repository on the pipeline calls `pipeline.yml`
+(CD-041).
 
 ### Build stage
 
@@ -418,7 +458,7 @@ thing that changes what runs.
 
 | Profile | Target | How |
 |---|---|---|
-| `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy) |
+| `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy). In development with no `lambda-function-name`, none: there is no development function, and the stage skips and says so |
 | `api-service` | Railway | the artifact's image pushed to GHCR, and a new deployment of the Railway service that pulls it |
 | `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle |
 | `python-library`, `npm-library` | none: skipped and says why | `release` publishes them |
@@ -531,7 +571,7 @@ profile: GitHub checks a reusable workflow's permissions before any job's
       artifact-digest: ${{ needs.build.outputs.artifact-digest }}
       # and the repository's target inputs
     secrets:
-      railway-token: ${{ github.ref == 'refs/heads/main' && secrets.RAILWAY_TOKEN || secrets.RAILWAY_TOKEN_DEVELOPMENT }}
+      railway-token: ${{ github.ref == 'refs/heads/main' && secrets.RAILWAY_TOKEN || (github.ref != 'refs/heads/main' && secrets.RAILWAY_TOKEN_DEVELOPMENT) || '' }}
       cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
 ```
 
@@ -648,7 +688,7 @@ OIDC role), whatever its profile. In `pipeline.yml`:
       sha: ${{ github.ref == 'refs/heads/main' && needs.release.outputs.sha || github.sha }}
       artifact-name: ${{ needs.build.outputs.artifact-name }}
       artifact-digest: ${{ needs.build.outputs.artifact-digest }}
-      url: ${{ github.ref == 'refs/heads/main' && vars.API_URL_PRODUCTION || vars.API_URL_DEVELOPMENT }}
+      url: ${{ github.ref == 'refs/heads/main' && inputs.url || (github.ref != 'refs/heads/main' && inputs.url-development) || '' }}
       # and the repository's target inputs, as for deploy
     secrets:
       cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
@@ -823,14 +863,13 @@ EventBridge schedule. On each pass, for each repository:
 2. If a stage is missing (not deployed, not verified, not evaluated), it
    finds the original run for that commit and re-runs its failed or
    skipped jobs in that run, so the build stays one flow with one view.
-3. Only when the original run can no longer be re-run, it starts a new run
-   with `workflow_dispatch` and `ref` set to the release tag. That run's
-   summary links the original.
+3. When the original run can no longer be re-run, there is no run to
+   resume: `pipeline.yml` takes no release tag to finish, since its
+   `build` builds the run's commit, never a tag. Such a release is stuck.
 4. A release that stays stuck unchanged alerts once, not on every pass.
 
 The reconciler never builds, releases or deploys anything itself: it only
-asks the pipeline to resume. A run started for `ref` skips the stages
-before `build`, reuses the tag in `release`, and continues from there.
+asks the pipeline to resume.
 
 The reconciler is not running yet. Until it is, a person finishes a
 stopped release by the same steps, from the Actions tab (see Pipeline
@@ -1054,8 +1093,11 @@ the fixtures in the same job:
 
 #### Pointing it at pipeline.yml
 
-Once `pipeline.yml` exists, the `stages`, `build`, `fixture` and evaluate jobs in
-`self-test.yml` become one matrix job over the profiles that calls it:
+The self-test calls the stage workflows one by one, not `pipeline.yml`.
+`pipeline.yml` itself is checked by the static analysis, and its wiring is
+what a canary's runs exercise. For the `stages`, `build`, `fixture` and
+evaluate jobs in `self-test.yml` to become one matrix job over the profiles
+that calls it:
 
 ```yaml
   fixture:
@@ -1070,12 +1112,14 @@ Once `pipeline.yml` exists, the `stages`, `build`, `fixture` and evaluate jobs i
       working-directory: fixtures/${{ matrix.profile }}
 ```
 
-For that, `pipeline.yml` needs a `working-directory` input that every stage
-honours, as `stages-test.yml` does now (with the `postgres-image` the
-`stages` job passes `api-service` today becoming that profile's default), and every stage that
-reaches outside the run (release, deploy, verify, evaluate) needs a mode the
-fixtures run it in that has no effect outside the run (deploy, verify and
-evaluate have one, `target: fake`). A stage the profile
+`pipeline.yml` needs a `working-directory` input that every stage honours,
+as `stages-test.yml` does, and every stage that reaches outside the run
+needs a mode the fixtures run it in that has no effect outside the run:
+deploy, verify and evaluate have one, `target: fake`, and `release` has
+none (its proofs run in scratch repositories, outside the workflow). The
+matrix job would also share the run with the stage jobs' fixed artifact
+names (each commit's build, each stand-in's record), so it replaces them
+rather than running beside them. A stage the profile
 has no use for is skipped with its reason, as the stages before `build`
 already are. `gate` keeps its name and needs the new job.
 A new profile adds a directory under `fixtures/` and an entry in the
@@ -1224,11 +1268,13 @@ job's "Find this commit's release" step prints what is missing
      supersedes the stopped one; the stopped run is left as it is. A
      release stopped in `release` itself cannot be superseded this way,
      since a later release refuses until it is tagged.
-4. Only when the original run cannot be re-run (past 30 days, or
-   its artifact is gone), run CI on `main` from the Actions tab ("Run
-   workflow") with `ref` set to the release tag. That run finishes the
-   release named by `ref` and never cuts one (see The release
-   reconciler).
+4. When the original run cannot be re-run (past 30 days, or its artifact
+   is gone), there is no run to resume: `pipeline.yml` takes no release
+   tag to finish (see The release reconciler). A release stopped in
+   `deploy` or after it is superseded by the next release, as in step 3.
+   One stopped in `release` itself holds every later release until its
+   tag exists, and only a change to the pipeline can finish it; never tag
+   it by hand (see "Never by hand" above).
 5. Check the records in the table above, for the release's version.
 
 `release.yml`, run by hand from the Actions tab, is a dry run: it shows
@@ -1272,7 +1318,7 @@ release, then release a fix.
 
 1. **Redeploy the previous release.** Open the run on `main` that
    released the previous good version. In its graph, re-run the deploy
-   stage's first job (`plan`, under `deploy`). GitHub re-runs it and
+   stage's first job, `pipeline / deploy / plan`. GitHub re-runs it and
    every job after it: the deploy takes that run's artifact by digest,
    reads that the target runs the bad version, and deploys the good one;
    `verify` then checks the target runs it and writes
