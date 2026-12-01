@@ -832,6 +832,10 @@ The reconciler never builds, releases or deploys anything itself: it only
 asks the pipeline to resume. A run started for `ref` skips the stages
 before `build`, reuses the tag in `release`, and continues from there.
 
+The reconciler is not running yet. Until it is, a person finishes a
+stopped release by the same steps, from the Actions tab (see Pipeline
+runbook, "A release that stopped partway").
+
 ### Changing the pipeline
 
 The pipeline changes on this repository's `dev` branch and reaches `main`
@@ -863,8 +867,10 @@ reaches them before it is released.
   breaking change ships only in a new major; the previous major keeps
   working through a deprecation window that ends when the whole fleet has
   moved.
-- **Rollback.** Re-point the major tag at the previous release of that
-  major. Callers pick it up on their next run with no change of their own.
+- **Rollback.** Revert the change on `dev` and release it: the release
+  moves the major tag onto the reverted pipeline, and callers pick it up
+  on their next run with no change of their own (see Pipeline runbook,
+  "Rolling back a bad pipeline version").
 
 #### Moving a repository's deploys onto the pipeline
 
@@ -1074,6 +1080,231 @@ has no use for is skipped with its reason, as the stages before `build`
 already are. `gate` keeps its name and needs the new job.
 A new profile adds a directory under `fixtures/` and an entry in the
 matrix.
+
+## Pipeline runbook
+
+What to do when the pipeline, or something it shipped, goes wrong. Every
+procedure here stays inside the pipeline: it re-runs a run, or lands a
+change that the pipeline releases and deploys. None of them builds,
+tags, publishes or deploys from a workstation or a platform's dashboard.
+
+Three facts about GitHub's re-runs carry every procedure below:
+
+- **A re-run is the same run.** It keeps the run's commit (`GITHUB_SHA`),
+  its ref and its earlier jobs' outputs and artifacts, so a re-run deploy
+  takes the artifact `build` made, by digest, and a production re-run
+  still runs on `main`, which the deploy stage's guard requires.
+- **"Re-run failed jobs" and "Re-run job" keep the pipeline's version.**
+  They run the reusable workflows from the commit the first attempt
+  resolved the caller's tag to. "Re-run all jobs" resolves the tag again,
+  so it picks up whatever the major tag points at now.
+- **A run can be re-run for 30 days after it started**, and only while
+  the artifacts it needs are still kept (the repository's artifact
+  retention). After that, a new run is the only way back in.
+
+From the Actions tab, a run's "Re-run jobs" menu holds "Re-run failed
+jobs" and "Re-run all jobs", and each job in the run's graph has its own
+re-run button, which re-runs that job and every job that needs it. The
+same from a terminal: `gh run rerun <run-id> --failed` and
+`gh run rerun --job <job-id>`.
+
+What a release and a deploy leave behind, which every procedure ends by
+checking:
+
+| Record | Where | Written by |
+|---|---|---|
+| The release tag `vX.Y.Z` | on the release commit, `chore(release): X.Y.Z [skip ci]` | `release` |
+| The GitHub release | the repository's Releases | `release` |
+| The major tag `vN` | in a repository that keeps major tags, on the newest release of that major | `release` (`move-major-tag.sh`) |
+| What production runs | Railway: the GHCR tag `production-deployed`. Lambda: the function's CodeSha256. Pages: the served deployment's `pipeline-deploy version=… artifact=…` message | `deploy` |
+| The verify record | commit status `pipeline/verify (production)` on the release commit | `verify` |
+| The post-release evaluation | Pipeline Health, for that version | `evaluate-post` |
+
+### A CI platform outage
+
+When GitHub Actions is down or degraded (githubstatus.com says so, or
+jobs sit queued, fail to start, or fail in setup with no change of
+yours), the pipeline pauses. Nothing it deploys stops: every target keeps
+running what it ran, because once a repository is on the pipeline
+nothing else changes what runs.
+
+| What | During the outage |
+|---|---|
+| Runs on `dev` | Do not start, sit queued, or fail partway. Development is not deployed |
+| Pull requests | Get no checks, so `automerge.yml` merges nothing into `dev` |
+| The promotion pull request | `promote.yml` does not update it, and `required.yml` cannot run on it, so the organization ruleset holds it unmerged |
+| A release in progress on `main` | May stop at any stage. Its run is in one of the states in "A release that stopped partway" below |
+| Deploys | None to either environment |
+| Fleet jobs | `commons-update.yml`, `dependency-fix.yml`, `agent.yml` and evaluation passes do not run |
+
+**Resuming.** Once Actions is healthy:
+
+1. Let queued runs start on their own. A run that starts late runs
+   normally; cancelling it gains nothing.
+2. Find the runs the outage stopped: in each repository's Actions tab,
+   the runs of CI that failed or were cancelled during the outage.
+3. Re-run each one with **Re-run failed jobs**, oldest first, `main`
+   before `dev`. That re-runs the failed and cancelled jobs and every job
+   after them, in the original run, at the pipeline version it started
+   with. Every stage is safe to run twice (see Stage contracts): `build`
+   reuses its artifact, `release` finishes a release already cut instead
+   of cutting another, and `deploy` skips a target that already runs the
+   version.
+4. A run on `main` that reached `release` is a release in progress: carry
+   on with "A release that stopped partway" below until its records are
+   complete.
+5. A push the outage dropped altogether has no run to re-run. Its
+   changes go out with the next push to that branch: `release` releases
+   every commit since the last tag, and `deploy` deploys the newest
+   build.
+
+**Never by hand,** during an outage or after it:
+
+- No deploy from a workstation or a dashboard (`railway up`, Railway's
+  redeploy or rollback, `wrangler pages deploy`, Pages' rollback,
+  `aws lambda update-function-code`), and no turning a platform's branch
+  auto-deploy back on. The deploy stage reads its own record of what a
+  target runs (the table above); a hand deploy leaves that record wrong,
+  so the next run skips a deploy it needed, or `verify` fails on a target
+  it cannot account for.
+- No tag, GitHub release, major-tag move or package publish by hand.
+  `release-state.sh` finds a release by its tag and release commit; a tag
+  pushed by hand on the wrong commit stops every later release with "Two
+  commits claim one version".
+- No bypassing the ruleset to merge the promotion pull request. It waits
+  for `required.yml`, which runs once Actions is back.
+- No **Re-run all jobs** on a run the outage stopped. It asks for a
+  second pre-release evaluation and resolves the pipeline's tag again,
+  which may run a newer pipeline than the run started with.
+- No cancelling a `release` or `deploy` job that is running. Their
+  concurrency groups never cancel one partway, and neither should a
+  person.
+
+### A release that stopped partway
+
+A release on `main` can stop after any of its steps: in `release` itself
+(after the release commit, after the tag, after the GitHub release), or
+in a later stage (`deploy`, `verify`, `evaluate-post`). The release
+reconciler finishes such a release on its schedule; until it runs, a
+person does what it would do, by these steps. Both only ask the original
+run to go on.
+
+**Recognising one.** The run on `main` is red at `release` or after it,
+or a later release fails in `release` with "Release commit … has no tag
+v…. Re-run the release job of the run that made it". The `release`
+job's "Find this commit's release" step prints what is missing
+(`create-tag`, `create-github-release`, `move-major-tag`).
+
+**Finishing it:**
+
+1. Merge nothing else into `main` until it is finished. A later release
+   refuses anyway while a release commit has no tag.
+2. Open the original run, the push to `main` that cut the release (its
+   commit is the one before the release commit), and click **Re-run
+   failed jobs**.
+   - Stopped in `release`: the re-run finds the release and finishes what
+     it is missing (see Shared release, "Re-running a release"), reports
+     `published`, and `deploy`, `verify` and `evaluate-post` run after
+     it.
+   - Stopped in `deploy`: the re-run takes the same artifact by digest and
+     deploys it, or skips because the target already runs it.
+   - Stopped in `verify`: the re-run asks the target again. If it times
+     out again, the target does not run the release: read the job summary
+     for what it found, fix the cause, and re-run again.
+   - Stopped in `evaluate-post`: the re-run asks again.
+3. A failure that repeats on re-run is a fault, not a blip. Fix its
+   cause, then re-run again:
+   - A secret, permission, ruleset or target outside the repository: fix
+     it there, then **Re-run failed jobs**.
+   - The pipeline: release the fix from this repository (see "Rolling back
+     a bad pipeline version" below), then **Re-run all jobs**, which runs
+     the fixed pipeline.
+   - The repository's own code, in `deploy` or after it: release the fix.
+     Its run deploys, verifies and evaluates the newer version, which
+     supersedes the stopped one; the stopped run is left as it is. A
+     release stopped in `release` itself cannot be superseded this way,
+     since a later release refuses until it is tagged.
+4. Only when the original run cannot be re-run (past 30 days, or
+   its artifact is gone), run CI on `main` from the Actions tab ("Run
+   workflow") with `ref` set to the release tag. That run finishes the
+   release named by `ref` and never cuts one (see The release
+   reconciler).
+5. Check the records in the table above, for the release's version.
+
+`release.yml`, run by hand from the Actions tab, is a dry run: it shows
+what a release run on that commit would do and changes nothing.
+
+### Rolling back a bad pipeline version
+
+Callers pin a major tag, so a release of this repository reaches every
+caller on that major at its next run. A bad one is rolled back through
+this repository's own pipeline:
+
+1. On `dev`, `git revert` the commits that broke it, committed as
+   `fix(<scope>): revert <what>` so semantic-release cuts a release from
+   it. The self-test runs on the push and must pass.
+2. Merge the promotion pull request. The release cuts the next version
+   and moves the major tag onto it, so every caller runs the reverted
+   pipeline from its next run, with no change of its own.
+3. Runs that failed because of the bad version re-run with **Re-run all
+   jobs**, or with a new push, never with "Re-run failed jobs": that
+   keeps the pipeline commit the run started with, which is the bad one.
+   Re-running all jobs is safe for the same reason every re-run is; on
+   `main` it asks for one more pre-release evaluation.
+
+A new major runs only on the canary named in `pipeline.yaml` until it
+has soaked (see Changing the pipeline). A bad new major is rolled back on
+the canary alone: its caller pins the previous major again, landed on its
+`dev` and released through its own promotion, and `current_major` in
+`pipeline.yaml` stays where it is. The fix goes out in a later release of
+the new major.
+
+Never move a major tag by hand. The release moves it only onto the
+newest release of its major, so a re-run that finishes that release, or
+the next release, moves a hand-placed tag straight back; and a tag
+placed by hand skips the self-test that a release passes.
+
+### Rolling back a bad deploy
+
+A release that deploys and then misbehaves in production is rolled back
+in two steps, both through the pipeline: first redeploy the previous
+release, then release a fix.
+
+1. **Redeploy the previous release.** Open the run on `main` that
+   released the previous good version. In its graph, re-run the deploy
+   stage's first job (`plan`, under `deploy`). GitHub re-runs it and
+   every job after it: the deploy takes that run's artifact by digest,
+   reads that the target runs the bad version, and deploys the good one;
+   `verify` then checks the target runs it and writes
+   `pipeline/verify (production)` on that release's commit, and
+   `evaluate-post` asks for its evaluation again. Nothing is rebuilt and
+   no release is cut. Per target:
+
+   | Target | What the re-run does |
+   |---|---|
+   | Railway | moves the GHCR `production` tag back to the good release's image, asks Railway for a deployment of it, and once that is healthy moves `production-deployed` to it |
+   | Lambda | uploads the good release's zip, and fails unless the function's CodeSha256 is that zip's |
+   | Cloudflare Pages | uploads the good release's site bundle as the production branch, carrying its `pipeline-deploy` version and digest |
+
+   This works while that run can be re-run and its artifact is kept (see
+   above). Past that, go straight to step 2.
+2. **Release a fix.** On `dev`, revert the bad change (or fix it),
+   committed so it releases (`fix(<scope>): …`), and merge the promotion
+   pull request. The release deploys the next version, which replaces
+   the redeployed one. Do not re-run the bad release's run: its deploy
+   would put the bad version back.
+
+Re-running the deploy of an older release's run is a rollback, and only
+that. Once a newer release has deployed, re-running an older run's
+failed jobs redeploys the older version.
+
+A release that changed a database's schema or data cannot be undone by
+running older code against it: check that the previous release works
+against the database as it is now before step 1, and when it does not,
+skip step 1 and fix forward with step 2.
+
+In development, rolling back is step 2 alone: a push to `dev` deploys
+development.
 
 ## Shared security workflow
 
