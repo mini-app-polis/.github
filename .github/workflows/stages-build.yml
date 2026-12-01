@@ -152,8 +152,11 @@ jobs:
       # unknown profile fails here; one with nothing to build says why and
       # stops.
       #
-      # The version is the one the commit declares (pyproject.toml or
-      # package.json) with +g and the commit's first 12 hex digits: a label
+      # The version is the one the commit declares with +g and the commit's
+      # first 12 hex digits. A Python repository declares it in pyproject.toml,
+      # as project.version or, when the version is dynamic, in the file its
+      # [tool.hatch.version] path names (hatch's own pattern); a Node one in
+      # package.json. The result is a label
       # for "built from this commit, which declares that version", which
       # orders after that release and before the next. It is not the version
       # semantic-release would cut: that is known only to a release run, on
@@ -193,12 +196,31 @@ jobs:
 
           case "${kind}" in
             python|image)
-              declared="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"].get("version", ""))')" ;;
+              declared="$(python3 - <<'PY'
+          import pathlib
+          import re
+          import tomllib
+
+          with open("pyproject.toml", "rb") as f:
+              pyproject = tomllib.load(f)
+          project = pyproject.get("project", {})
+          version = project.get("version", "")
+          path = pyproject.get("tool", {}).get("hatch", {}).get("version", {}).get("path")
+          if not version and "version" in project.get("dynamic", []) and path:
+              match = re.search(
+                  r"(?im)^(?:__version__|VERSION) *= *(['\"])v?(?P<version>.+?)\1",
+                  pathlib.Path(path).read_text(),
+              )
+              if match:
+                  version = match.group("version")
+          print(version)
+          PY
+              )" ;;
             *)
               declared="$(jq -r '.version // empty' package.json)" ;;
           esac
           if [ -z "${declared}" ]; then
-            echo "::error::No static version in the repository's pyproject.toml or package.json to label the build with."
+            echo "::error::No version to label the build with: pyproject.toml declares neither project.version nor a dynamic version in the file [tool.hatch.version] path names, or package.json has no version."
             exit 1
           fi
           version="${declared}+g${GITHUB_SHA:0:12}"
