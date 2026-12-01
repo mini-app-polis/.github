@@ -1,7 +1,9 @@
 # Installs the wrangler the deploy stage uploads Cloudflare Pages sites with,
-# from the lockfile beside this file (README, "Deploy stage"). Every deploy
-# runs the same reviewed release, transitive dependencies included, and
-# Dependabot moves it forward, as with the release tooling.
+# from the lockfile in tools/wrangler at this repository's root (README,
+# "Deploy stage"). Every deploy runs the same reviewed release, transitive
+# dependencies included, and Dependabot moves it forward. The lockfile sits
+# outside .github/ because Dependabot opens no npm pull request that changes
+# a file under .github/.
 #
 # Install scripts are not run: `wrangler pages deploy` of a built site needs
 # none, and the platform binaries it may use arrive as optional
@@ -35,7 +37,8 @@ runs:
         dir="${RUNNER_TEMP}/pipeline-wrangler"
         rm -rf "${dir}"
         mkdir -p "${dir}"
-        cp "${GITHUB_ACTION_PATH}/package.json" "${GITHUB_ACTION_PATH}/package-lock.json" "${dir}/"
+        tooling="${GITHUB_ACTION_PATH}/../../../tools/wrangler"
+        cp "${tooling}/package.json" "${tooling}/package-lock.json" "${dir}/"
         npm ci --prefix "${dir}" --ignore-scripts --no-audit --no-fund
         bin="${dir}/node_modules/.bin/wrangler"
         "${bin}" --version

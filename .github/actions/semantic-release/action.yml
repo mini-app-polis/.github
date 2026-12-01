@@ -1,6 +1,6 @@
 # The fleet's release step: semantic-release and its plugins, installed
-# from the lockfile beside this file with `npm ci`, then run in the
-# caller's checkout.
+# from the lockfile in tools/semantic-release at this repository's root with
+# `npm ci`, then run in the caller's checkout.
 #
 # Why a lockfile: the release jobs used to run
 # `npm install --no-save semantic-release @semantic-release/...` with no
@@ -10,11 +10,14 @@
 # transitive ones included, and Dependabot moves the lockfile forward in
 # reviewed pull requests (ecosystem-standards VER-006).
 #
-# The install happens in this action's own directory, not the caller's,
-# so a repository's own package.json and node_modules are never touched,
-# and the plugins the caller's .releaserc lists are found here. A caller
-# reaches this action at the ref it pinned for release.yml (or for this
-# action), so the lockfile it runs is the one reviewed at that ref.
+# The install happens in tools/semantic-release of this action's own
+# repository, not in the caller's checkout, so a repository's own
+# package.json and node_modules are never touched, and the plugins the
+# caller's .releaserc lists are found there. A caller reaches this action
+# at the ref it pinned for release.yml (or for this action), and the whole
+# repository comes with it at that ref, so the lockfile it runs is the one
+# reviewed there. The lockfile sits outside .github/ because Dependabot
+# opens no npm pull request that changes a file under .github/.
 #
 # Usage, as a step after a checkout with fetch-depth: 0:
 #
@@ -133,7 +136,7 @@ runs:
     - name: Install the locked release tooling
       if: steps.state.outputs.state == 'release'
       shell: bash
-      working-directory: ${{ github.action_path }}
+      working-directory: ${{ github.action_path }}/../../../tools/semantic-release
       run: npm ci --ignore-scripts --no-audit --no-fund
 
     - name: Release
@@ -158,7 +161,7 @@ runs:
         if [ "${DRY_RUN}" = "true" ]; then
           args+=(--dry-run)
         fi
-        "${GITHUB_ACTION_PATH}/node_modules/.bin/semantic-release" "${args[@]}"
+        "${GITHUB_ACTION_PATH}/../../../tools/semantic-release/node_modules/.bin/semantic-release" "${args[@]}"
 
     # A release cut before this run: push its missing tag and move its major
     # tag (finish-release.sh), then make its missing GitHub release. A dry

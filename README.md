@@ -472,8 +472,9 @@ the service; waits until Railway reports it `SUCCESS`; and only then moves
   the service's image comes from and the pipeline says what that image is.
 
 **Cloudflare Pages.** The stage uploads the site bundle with the wrangler
-locked in `.github/actions/wrangler` (an exact version and its
-`package-lock.json`, moved by Dependabot), as the project's production
+locked in `tools/wrangler` (an exact version and its `package-lock.json`,
+moved by Dependabot) and installed by `.github/actions/wrangler`, as the
+project's production
 branch (`main`) in production and as `dev` in development. A `dev` upload
 serves at `dev.<project>.pages.dev`, where infra points the sites' `dev.`
 domains. The upload carries the commit and the message above.
@@ -1304,8 +1305,8 @@ them all in one job, as it always has.
 `.github/workflows/release.yml` runs semantic-release for the calling
 repository. It wraps the composite action `.github/actions/semantic-release`,
 which installs semantic-release and its plugins with `npm ci` from the
-lockfile committed beside it, then runs semantic-release in the caller's
-checkout. Every release in the fleet installs the same reviewed versions,
+lockfile committed in `tools/semantic-release`, then runs semantic-release in
+the caller's checkout. Every release in the fleet installs the same reviewed versions,
 transitive dependencies included, and Dependabot moves them forward
 (ecosystem-standards VER-006). The action's README says what is locked and
 why `@semantic-release/npm` is not used.

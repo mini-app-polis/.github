@@ -40,10 +40,12 @@ updates:
       prefix: "ci(deps)"
 
   # The release tooling every repo's release installs: semantic-release and
-  # its plugins, locked in .github/actions/semantic-release (VER-006).
+  # its plugins, locked in tools/semantic-release for the
+  # .github/actions/semantic-release action (VER-006). Outside .github/ for
+  # the same reason as tools/wrangler below.
   # Moving this lockfile forward is the only way those versions change.
   - package-ecosystem: "npm"
-    directory: "/.github/actions/semantic-release"
+    directory: "/tools/semantic-release"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -69,9 +71,12 @@ updates:
       prefix: "ci(deps)"
 
   # The wrangler the deploy stage uploads Pages sites with, locked in
-  # .github/actions/wrangler.
+  # tools/wrangler for the .github/actions/wrangler action. An npm entry
+  # stays outside .github/: Dependabot computes the update there but GitHub
+  # refuses its pull request ("invalid or unauthorized changes"), as only the
+  # github-actions ecosystem may change files under .github/.
   - package-ecosystem: "npm"
-    directory: "/.github/actions/wrangler"
+    directory: "/tools/wrangler"
     schedule:
       interval: "weekly"
       day: "monday"

@@ -46,9 +46,8 @@ jobs:
   # The TypeScript branch of security.yml needs exercising here too, or a
   # change to it reaches consumers untested — which is how the osv-scanner
   # swap in v2 would otherwise have gone out. The only Node lockfile of this
-  # repository's own is the release tooling's, in
-  # .github/actions/semantic-release, so this job is also the audit of what
-  # every repo's release installs.
+  # repository's own is the release tooling's, in tools/semantic-release,
+  # so this job is also the audit of what every repo's release installs.
   security-typescript:
     name: security (release tooling)
     uses: ./.github/workflows/security.yml
@@ -233,7 +232,7 @@ jobs:
           node-version: "22"
 
       - name: Install the locked release tooling
-        working-directory: .github/actions/semantic-release
+        working-directory: tools/semantic-release
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: A second release run on a released commit releases nothing

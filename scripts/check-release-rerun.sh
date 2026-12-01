@@ -24,13 +24,15 @@
 # check-release-resume.sh's proof.
 #
 # Usage: scripts/check-release-rerun.sh <fixture dir> <release tooling dir>
-#   The tooling dir is .github/actions/semantic-release after `npm ci` there.
+#   The tooling dir is .github/actions/semantic-release, with `npm ci` run in
+#   tools/semantic-release, where the action installs from.
 set -euo pipefail
 
 fixture="$(cd "$1" && pwd)"
 tooling="$(cd "$2" && pwd)"
-semantic_release="${tooling}/node_modules/.bin/semantic-release"
-[ -x "${semantic_release}" ] || { echo "::error::${semantic_release} not found: run npm ci in ${tooling} first."; exit 1; }
+locked="$(cd "${tooling}/../../../tools/semantic-release" && pwd)"
+semantic_release="${locked}/node_modules/.bin/semantic-release"
+[ -x "${semantic_release}" ] || { echo "::error::${semantic_release} not found: run npm ci in ${locked} first."; exit 1; }
 [ -f "${fixture}/.releaserc.json" ] || { echo "::error::${fixture} has no .releaserc.json."; exit 1; }
 
 scratch="$(mktemp -d)"
