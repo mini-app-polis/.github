@@ -62,6 +62,10 @@ on:
         description: "astro-site: the directory the build script writes the site to."
         type: string
         default: "dist"
+      site-build-env:
+        description: "astro-site: the build script's environment, one NAME=value a line, for values a site bakes into its bundle at build time. They end up in a public bundle and show in the run's inputs, so they are never secrets."
+        type: string
+        default: ""
       dockerfile:
         description: "api-service: the Dockerfile the image is built from, relative to the repository."
         type: string
@@ -345,7 +349,12 @@ jobs:
           set -euo pipefail
           # A tag cannot hold "+".
           tag="pipeline-build/${PROFILE}:${VERSION//+/_}"
+          # SOURCE_COMMIT is the commit, for a Dockerfile that declares it
+          # (ARG SOURCE_COMMIT) to report: an image deploy has no platform
+          # variable naming the commit, as a branch build has. A Dockerfile
+          # that does not declare it ignores it.
           docker build --file "${DOCKERFILE}" --tag "${tag}" \
+            --build-arg "SOURCE_COMMIT=${GITHUB_SHA}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.version=${VERSION}" .
           mkdir -p "${ARTIFACT_DIR}/image"
@@ -375,14 +384,41 @@ jobs:
           PM: ${{ steps.plan.outputs.pm }}
           SCRIPT: ${{ inputs.build-script }}
           SITE_DIR: ${{ inputs.site-dir }}
+          SITE_BUILD_ENV: ${{ inputs.site-build-env }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if ! jq -e --arg s "${SCRIPT}" '.scripts[$s] // empty' package.json > /dev/null; then
             echo "::error::package.json has no '${SCRIPT}' script: an astro-site's artifact is the site it builds."
             exit 1
           fi
+          # site-build-env reaches the build script only, not the install.
+          # An empty value is a variable the caller's repository does not
+          # have: a push, whose build may be deployed, fails on it; a pull
+          # request, whose build never is, warns, so a run Dependabot starts,
+          # which may not see the repository's variables, still passes.
+          pairs=()
+          empty=""
+          while IFS= read -r line; do
+            [ -n "${line//[[:space:]]/}" ] || continue
+            name="${line%%=*}"
+            if [[ "${line}" != *=* ]] || ! [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+              echo "::error::site-build-env: a line is not NAME=value with a variable name: '${name}'."
+              exit 1
+            fi
+            [ -n "${line#*=}" ] || empty="${empty} ${name}"
+            pairs+=("${line}")
+            echo "- \`${name}\` from site-build-env" >> "${RUNNER_TEMP}/build-notes.md"
+          done <<< "${SITE_BUILD_ENV}"
+          if [ -n "${empty}" ]; then
+            if [ "${EVENT}" = push ]; then
+              echo "::error::site-build-env: empty value for${empty}."
+              exit 1
+            fi
+            echo "::warning::site-build-env: empty value for${empty}; this build is not deployed."
+          fi
           if [ "${PM}" = pnpm ]; then pnpm install --frozen-lockfile; else npm ci --no-audit --no-fund; fi
-          "${PM}" run "${SCRIPT}"
+          env ${pairs[@]+"${pairs[@]}"} "${PM}" run "${SCRIPT}"
           if [ ! -d "${SITE_DIR}" ] || [ -z "$(find "${SITE_DIR}" -type f -print -quit)" ]; then
             echo "::error::The '${SCRIPT}' script left nothing in ${SITE_DIR}."
             exit 1
@@ -510,6 +546,9 @@ jobs:
             echo "| Version | \`${VERSION}\` |"
             echo "| Digest | \`${DIGEST:-none}\` |"
             echo "| SBOM | \`${SBOM_NAME}\` |"
+            if [ -f "${RUNNER_TEMP}/build-notes.md" ]; then
+              printf '\n'; cat "${RUNNER_TEMP}/build-notes.md"
+            fi
             if [ -f "${ARTIFACT_DIR}/SHA256SUMS" ]; then
               printf '\n```\n'; cat "${ARTIFACT_DIR}/SHA256SUMS"; printf '```\n'
             fi

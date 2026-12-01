@@ -103,7 +103,7 @@ That is the caller's whole contract with the pipeline:
   a `-development` suffix names development's: `lambda-function-name` and
   `lambda-function-name-development`, `aws-role-arn` and
   `aws-role-arn-development` (empty: `aws-role-arn`), `url` and
-  `url-development`. The caller passes repository variables in as inputs
+  `url-development`, `site-build-env` and `site-build-env-development`. The caller passes repository variables in as inputs
   (`${{ vars.AWS_FUNCTION_NAME }}`); `pipeline.yml` reads no `vars`.
 - **Secrets.** `secrets: inherit`, so the repository's and the
   organisation's secrets reach `pipeline.yml`, which passes each stage its
@@ -225,7 +225,8 @@ A repository may add work only at these points, as inputs or as jobs in
 its caller that need the `pipeline` job:
 
 - **Extra checks** in `lint`, `unit` or `integration`, as commands the
-  profile runs in that stage (a schema check, `facts check`).
+  profile runs in that stage (a schema check, `facts check`). A Python
+  repository's checks that need the database go in `integration-commands`.
 - **Service containers and contract suites** for `integration` and
   `contract`.
 - **Build and deploy targets**: the handler, architecture, function or
@@ -249,7 +250,7 @@ into the tooling each stage runs, and fails on a profile it does not know.
 |---|---|---|---|---|
 | `lint` | the `python-checks` action's lint checks: `uv lock --check`, `uv sync --locked`, `ruff check`, `ruff format --check`, the type check, Terraform fmt and validate of `terraform-dir` when set, and `facts check` when there is a `facts.yaml` | install from the lockfile (npm or pnpm), then the `typecheck` and `lint` scripts, each where `package.json` has it | `terraform fmt -check`, `init -backend=false` and `validate` | skipped: its lint is workflow static analysis, which the repository's own self-test runs |
 | `unit` | pytest, leaving out the `integration-tests` directory | the `unit-script` script; skipped when `package.json` has none | skipped | skipped |
-| `integration` | pytest on the `integration-tests` directory, with the Postgres service container when one is named; skipped when the directory does not exist | the `integration-script` script; skipped when `package.json` has none | skipped | skipped |
+| `integration` | pytest on the `integration-tests` directory, with the Postgres service container when one is named, then `integration-commands` when set; skipped when the directory does not exist | the `integration-script` script; skipped when `package.json` has none | skipped | skipped |
 | `contract` | the named contract suite against the development API; skipped when none is named | the same | the same | the same |
 | `security` | `security.yml`, Python with uv | `security.yml`, TypeScript | `security.yml`, Python with pip, which finds no dependencies and says so; the secret scan and static analysis still run | the same as `terraform-infra` |
 
@@ -270,6 +271,7 @@ result to its own.
 | `unit-pytest-args` | `--cov=src --cov-report=term-missing` | Python profiles: appended to the `unit` pytest |
 | `integration-tests` | `tests/integration` | Python profiles: the integration tests' directory |
 | `integration-pytest-args` | empty | Python profiles: appended to the `integration` pytest |
+| `integration-commands` | empty | Python profiles: shell commands `integration` runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in `POSTGRES_CONTAINER_ID`, for a `docker exec` of its own client tools) and Node at `node-version` with corepack. For checks that need the database, such as a schema comparison or a black-box suite against the running app. Empty runs none |
 | `postgres-image` | empty | The `integration` stage's Postgres service container, by exact tag or digest (the fleet's APIs use `pgvector/pgvector:pg16`). Empty starts none; an image with no tag, or `:latest`, fails the stage |
 | `postgres-database` | `pipeline_test` | The container's database. It must end in `_test` |
 | `terraform-dir` | empty | A Python repository's Terraform directory, checked in `lint`; for `terraform-infra`, the directory to check (empty: the repository) |
@@ -362,7 +364,7 @@ thing that was built and tested.
 |---|---|
 | `python-library` | `uv build`: the wheel and sdist (`dist/`) |
 | `python-service` | the wheel and sdist (`dist/`), and with `lambda-handler` set, the Lambda zip and `target.json`, what it was built for (`lambda/`) |
-| `api-service` | the container image from the `Dockerfile`, saved as a docker-archive tarball with its image ID (`image/`). It is never pushed; a deploy pushes what it takes |
+| `api-service` | the container image from the `Dockerfile`, built with the build argument `SOURCE_COMMIT`, the commit, for a Dockerfile that declares `ARG SOURCE_COMMIT` to report (an image deploy has no platform variable naming it), and saved as a docker-archive tarball with its image ID (`image/`). It is never pushed; a deploy pushes what it takes |
 | `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`) |
 | `npm-library` | `npm pack` (or `pnpm pack`), after the `build` script where there is one (`package/`) |
 | `terraform-infra` | none: skipped and says why. The artifact is the reviewed plan, and a plan needs the state backend and the providers' credentials, which the build stage does not hold |
@@ -380,6 +382,21 @@ labels the artifact; the files are built exactly as the commit has them.
 semantic-release's next version is not used: it is known only to a release
 run, on `main`, with the tag history and a token, and `build` runs on every
 event, pull requests included.
+
+**Build-time values.** A site bakes some values into its bundle when it
+is built (its API's URL, its Clerk publishable key), and they differ per
+environment. `pipeline.yml` takes them as `site-build-env` for production
+and `site-build-env-development` for every other build, and passes the
+build stage the one for the run's branch: `main`'s run builds the
+production site, `dev`'s and a pull request's the development one. Each run
+still builds once and deploys what it built, to the one environment its
+branch deploys to. The values reach the build script only, not the
+install. On a push an empty value fails the stage, since that build may be
+deployed; on a pull request, whose build is never deployed, it warns, so
+a run Dependabot starts, which may not see the repository's variables,
+still passes. They are public by nature, written into the
+bundle and shown in the run's inputs, so a caller passes them from
+repository variables (`${{ vars.NAME }}`), never secrets.
 
 **Digest.** The artifact's directory is sealed with `SHA256SUMS`, the
 SHA-256 of every file in it by path, and `artifact-digest` is
@@ -410,6 +427,7 @@ SEC-005 asks, with the retention `security.yml` gives its own SBOM.
 | `node-version` | `22` | Node profiles: the Node release line |
 | `build-script` | `build` | `astro-site`: the script that builds the site. `npm-library`: run before packing when `package.json` has it |
 | `site-dir` | `dist` | `astro-site`: where the build script writes the site |
+| `site-build-env` | empty | `astro-site`: the build script's environment, one `NAME=value` a line (below) |
 | `dockerfile` | `Dockerfile` | `api-service`: the image's Dockerfile |
 | `lambda-handler` | empty | `python-service`: `module.function`, as `handler` in `infra/worker.tf`. Empty, no Lambda zip |
 | `lambda-architecture` | `x86_64` | `python-service`: as `architectures` in `infra/worker.tf` |
