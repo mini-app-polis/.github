@@ -69,9 +69,12 @@ updates:
       prefix: "ci(deps)"
 
   # The wrangler the deploy stage uploads Pages sites with, locked in
-  # .github/actions/wrangler.
+  # tools/wrangler for the .github/actions/wrangler action. An npm entry
+  # stays outside .github/: Dependabot computes the update there but GitHub
+  # refuses its pull request ("invalid or unauthorized changes"), as only the
+  # github-actions ecosystem may change files under .github/.
   - package-ecosystem: "npm"
-    directory: "/.github/actions/wrangler"
+    directory: "/tools/wrangler"
     schedule:
       interval: "weekly"
       day: "monday"
