@@ -71,9 +71,13 @@ jobs:
             echo "package-manager=${pm}"
           } >> "$GITHUB_OUTPUT"
 
+  # A ruleset workflow runs in the target repository, where `$/` and `./`
+  # both name that repository, so security.yml is named in full, at the
+  # current major's tag (pipeline.yaml's current_major), the tag the
+  # ruleset runs this file from.
   security:
     needs: language
-    uses: $/.github/workflows/security.yml
+    uses: mini-app-polis/.github/.github/workflows/security.yml@v3
     permissions:
       contents: read
     with:
