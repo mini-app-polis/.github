@@ -1,3 +1,11 @@
+## [3.38.2](https://github.com/mini-app-polis/.github/compare/v3.38.1...v3.38.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deploy-tooling:** keep the wrangler lockfile outside .github so Dependabot can open its pull requests ([9bdc92b](https://github.com/mini-app-polis/.github/commit/9bdc92bff43678c5049cf389426e948f16262cbb))
+* **release-tooling:** keep the semantic-release lockfile outside .github so Dependabot can open its pull requests ([65a42f1](https://github.com/mini-app-polis/.github/commit/65a42f18edbd40e9be455d1e3ac1af0a3871321d))
+
 ## [3.38.1](https://github.com/mini-app-polis/.github/compare/v3.38.0...v3.38.1) (2026-12-01)
 
 
