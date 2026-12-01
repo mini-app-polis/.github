@@ -1,3 +1,10 @@
+## [3.38.1](https://github.com/mini-app-polis/.github/compare/v3.38.0...v3.38.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **release-tooling:** bump cross-spawn to 7.1.2 for GHSA-ghv9-86vm-4v8m ([c676c68](https://github.com/mini-app-polis/.github/commit/c676c68425cfbc9aaead64c0ae8322a6cf357833))
+
 # [3.38.0](https://github.com/mini-app-polis/.github/compare/v3.37.1...v3.38.0) (2026-11-18)
 
 
