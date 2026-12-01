@@ -1,3 +1,10 @@
+## [3.39.1](https://github.com/mini-app-polis/.github/compare/v3.39.0...v3.39.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **required:** call security.yml from .github by name, since a ruleset workflow resolves $/ to the target repository ([f44b9bf](https://github.com/mini-app-polis/.github/commit/f44b9bf8c87ced95e046f360bb0e5d4b752a3fd7))
+
 # [3.39.0](https://github.com/mini-app-polis/.github/compare/v3.38.2...v3.39.0) (2026-12-01)
 
 
