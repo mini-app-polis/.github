@@ -1,3 +1,17 @@
+# [3.39.0](https://github.com/mini-app-polis/.github/compare/v3.38.2...v3.39.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **build:** read a dynamic Python version from the file hatch's version path names ([77c61c8](https://github.com/mini-app-polis/.github/commit/77c61c8b5772b121dd8c341b72c73c272bf033a3))
+* **deploy-tooling:** override ws to 8.23 under wrangler for GHSA-37g9-w4hg-h9qr ([3481651](https://github.com/mini-app-polis/.github/commit/34816511e58e907f977d1fce7b76eb58ce678e06))
+* **deploy-tooling:** override ws to 8.23 under wrangler for GHSA-37g9-w4hg-h9qr ([e861346](https://github.com/mini-app-polis/.github/commit/e861346d912b9dbc5118d5ecd47f40e7d1a08776))
+
+
+### Features
+
+* **pipeline:** list watcher-cog in on_pipeline as the canary moves onto the canonical pipeline ([f0ae7b4](https://github.com/mini-app-polis/.github/commit/f0ae7b44f97e35c709f3c6958d30cc1be579730f))
+
 # [3.33.0](https://github.com/mini-app-polis/.github/compare/v3.32.1...v3.33.0) (2026-11-18)
 
 
