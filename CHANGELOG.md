@@ -1,3 +1,10 @@
+# [3.41.0](https://github.com/mini-app-polis/.github/compare/v3.40.0...v3.41.0) (2026-12-01)
+
+
+### Features
+
+* **pipeline:** per-environment site build values, integration-commands, SOURCE_COMMIT for image builds, and a unit stage that leaves testpaths' integration suite out ([a133dfa](https://github.com/mini-app-polis/.github/commit/a133dfaf8d80e8ef0139d4ab1a9e26479e551f24))
+
 # [3.40.0](https://github.com/mini-app-polis/.github/compare/v3.39.1...v3.40.0) (2026-12-01)
 
 
