@@ -1,17 +1,22 @@
 # semantic-release action
 
 The fleet's release step. `action.yml` installs semantic-release and its
-plugins from `package-lock.json` with `npm ci`, in this directory, then runs
-semantic-release in the caller's checkout. See the header of `action.yml`
+plugins with `npm ci` from the lockfile in `tools/semantic-release` at the
+repository's root, then runs semantic-release in the caller's checkout. See the header of `action.yml`
 for why the tooling is locked, and the repository README ("Shared release")
 for how a repository calls it.
 
 ## What is locked
 
-`package.json` lists semantic-release and the plugins the fleet's
-`.releaserc` files use. Dependabot updates them weekly (`.github/dependabot.yml`).
-A repository whose `.releaserc` needs a plugin that is not listed here gets
-it added here, in this lockfile, never installed inline in its own job.
+`tools/semantic-release/package.json` lists semantic-release and the
+plugins the fleet's `.releaserc` files use. Dependabot updates them weekly
+(`.github/dependabot.yml`). A repository whose `.releaserc` needs a plugin
+that is not listed there gets it added there, in that lockfile, never
+installed inline in its own job.
+
+The lockfile is outside `.github/` because Dependabot computes npm updates
+there but GitHub refuses to open their pull requests: only the
+github-actions ecosystem may change files under `.github/`.
 
 ## `npm-stub`, and why `@semantic-release/npm` is not used
 
@@ -23,7 +28,8 @@ them.
 
 No repository publishes to the npm registry, and semantic-release loads only
 the plugins a `.releaserc` lists. So the `overrides` entry in `package.json`
-replaces npm with `npm-stub`, an empty package, and npm drops out of the
+replaces npm with `npm-stub` (`tools/semantic-release/npm-stub`), an empty
+package, and npm drops out of the
 lockfile. A repository that bumps the version in its own `package.json` does
 it with `@semantic-release/exec`:
 
@@ -38,7 +44,8 @@ release time, because the npm it would run is the stub.
 
 ## Exceptions
 
-`osv-scanner.toml` here holds the audit exceptions for this lockfile only,
+`tools/semantic-release/osv-scanner.toml` holds the audit exceptions for
+that lockfile only,
 each with a reason and an expiry date. See "Exceptions" in the repository
 README.
 

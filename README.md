@@ -1305,8 +1305,8 @@ them all in one job, as it always has.
 `.github/workflows/release.yml` runs semantic-release for the calling
 repository. It wraps the composite action `.github/actions/semantic-release`,
 which installs semantic-release and its plugins with `npm ci` from the
-lockfile committed beside it, then runs semantic-release in the caller's
-checkout. Every release in the fleet installs the same reviewed versions,
+lockfile committed in `tools/semantic-release`, then runs semantic-release in
+the caller's checkout. Every release in the fleet installs the same reviewed versions,
 transitive dependencies included, and Dependabot moves them forward
 (ecosystem-standards VER-006). The action's README says what is locked and
 why `@semantic-release/npm` is not used.
