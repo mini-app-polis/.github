@@ -2,7 +2,8 @@
 # digest and put it on the profile's target, unless the target already runs
 # that version (README, "Deploy stage").
 #
-#   python-service   the Lambda zip, through lambda-deploy.yml
+#   python-service   the Lambda zip, through lambda-deploy.yml; nothing in
+#                    development when there is no development function
 #   api-service      the container image, pushed to GHCR and deployed by the
 #                    Railway service that pulls it
 #   astro-site       the site bundle, uploaded to Cloudflare Pages with the
@@ -127,7 +128,7 @@ on:
         type: string
         default: ""
       lambda-function-name:
-        description: "python-service: the function to deploy, for this environment."
+        description: "python-service: the function to deploy, for this environment. Empty in development: there is no development function, and the stage skips and says so."
         type: string
         default: ""
       railway-service:
@@ -218,10 +219,13 @@ jobs:
           reason=""
           case "${PROFILE}" in
             python-service)
-              if [ -n "${HANDLER}" ]; then kind=lambda
-              else
+              if [ -z "${HANDLER}" ]; then
                 kind=none
                 reason="No lambda-handler: this python-service has no Lambda, and its artifact holds no image for a Railway service, so the stage has nothing it can deploy."
+              elif [ "${TARGET}" = live ] && [ "${ENVIRONMENT}" = development ] && [ -z "${FUNCTION}" ]; then
+                kind=none
+                reason="No lambda-function-name for development: this Lambda has no development function, so there is nothing to deploy to development. Production deploys from main."
+              else kind=lambda
               fi ;;
             api-service) kind=railway ;;
             astro-site) kind=pages ;;

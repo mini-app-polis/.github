@@ -22,11 +22,9 @@
 # ask is a stand-in on the job's loopback with a key of its own, so no
 # secret is read and no evaluation is posted.
 #
-# The fixture jobs call the stage workflows and actions that exist today.
-# Once pipeline.yml exists, `stages`, `build`, `fixture` and the evaluate
-# jobs become one matrix job that calls it for each profile, with the
-# fixture's directory as its working directory; README, "Testing the
-# pipeline", says what pipeline.yml needs for that.
+# The fixture jobs call the stage workflows and actions one by one, not
+# pipeline.yml; README, "Testing the pipeline", says what pipeline.yml needs
+# before one matrix job can call it for each profile instead.
 name: self-test
 
 on:

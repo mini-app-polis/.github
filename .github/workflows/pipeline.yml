@@ -1,0 +1,408 @@
+# The canonical pipeline: the one reusable workflow a repository calls, from
+# its ci.yml, with its profile and inputs (README, "The canonical pipeline").
+# Every stage is a job of this workflow, so a commit's run shows every stage
+# with its result.
+#
+#   jobs:
+#     pipeline:
+#       permissions:
+#         contents: write
+#         issues: write
+#         pull-requests: write
+#         id-token: write
+#         packages: write
+#         statuses: write
+#       uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3
+#       with:
+#         profile: python-service
+#         lambda-handler: watcher_cog.handler.lambda_handler
+#         aws-role-arn: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+#         aws-region: ${{ vars.AWS_REGION }}
+#         lambda-function-name: ${{ vars.AWS_FUNCTION_NAME }}
+#       secrets: inherit
+#
+# The major to pin is `current_major` in pipeline.yaml.
+#
+# What runs where:
+#
+#   every event         stages (lint, unit, integration, contract, security
+#                       and the `test` gate), then build
+#   push to main        evaluate-pre, release, and when release published:
+#                       deploy to production, verify, evaluate-post
+#   push to dev         deploy to development, verify
+#   pull request        nothing after build
+#
+# The caller grants the union of what the stages ask for: GitHub checks a
+# reusable workflow's permissions before any job's `if`, so every one of them
+# is needed on every event, though each job is granted only its own.
+#
+# `secrets: inherit` hands this workflow the caller's secrets, organisation
+# secrets included, and it passes each stage the ones it takes:
+#
+#   PROMOTE_APP_CLIENT_ID,          release: it pushes its version commit and
+#   PROMOTE_APP_PRIVATE_KEY         tag as the promote App, the ruleset's
+#                                   bypass
+#   CI_VALIDATOR_API_KEY            evaluate-pre and evaluate-post
+#   DISCORD_WEBHOOK_URL_ERRORS      verify's alarm
+#   CONTRACT_SUITE_API_KEY          contract, when contract-suite is set
+#   RAILWAY_TOKEN,                  api-service: production's and
+#   RAILWAY_TOKEN_DEVELOPMENT       development's project tokens
+#   CLOUDFLARE_PAGES_API_TOKEN      astro-site
+#
+# The inputs are the stage workflows' own, by the same names and with the
+# same defaults; each stage's description says what an input means. Where a
+# deploy target differs per environment, the plain name is production's and
+# `-development` names development's. A python-service Lambda with no
+# lambda-function-name-development has no development function: deploy and
+# verify skip development and say so.
+#
+# The stage workflows are named with `$/`, which resolves to this repository
+# at the commit of this file, so a caller pinned to a tag runs every stage
+# from that same tag.
+
+name: pipeline
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        description: "The repository's profile (README, \"Profiles\")."
+        type: string
+        required: true
+      python-version:
+        description: "Python profiles: the runtime the repository deploys to."
+        type: string
+        default: "3.14"
+      node-version:
+        description: "Node profiles: the Node release line."
+        type: string
+        default: "22"
+      # stages-test.yml
+      typecheck:
+        description: "Python profiles: the type-check command lint runs (TEST-012)."
+        type: string
+        default: "uv run mypy src/"
+      unit-pytest-args:
+        description: "Python profiles: appended to the unit stage's pytest."
+        type: string
+        default: "--cov=src --cov-report=term-missing"
+      integration-tests:
+        description: "Python profiles: the directory holding the integration tests."
+        type: string
+        default: "tests/integration"
+      integration-pytest-args:
+        description: "Python profiles: appended to the integration stage's pytest."
+        type: string
+        default: ""
+      postgres-image:
+        description: "The integration stage's Postgres service container, by exact tag or digest. Empty starts none."
+        type: string
+        default: ""
+      postgres-database:
+        description: "The service container's database; it must end in _test."
+        type: string
+        default: "pipeline_test"
+      terraform-dir:
+        description: "A Python repository's Terraform directory, checked in lint; for terraform-infra, the directory to check."
+        type: string
+        default: ""
+      terraform-version:
+        description: "The Terraform lint runs."
+        type: string
+        default: "1.16.2"
+      unit-script:
+        description: "Node profiles: the package.json script the unit stage runs."
+        type: string
+        default: "test"
+      integration-script:
+        description: "Node profiles: the package.json script the integration stage runs."
+        type: string
+        default: "test:integration"
+      contract-suite:
+        description: "The contract suite to run: common-python-utils, or empty for none."
+        type: string
+        default: ""
+      contract-suite-version:
+        description: "The common-python-utils release whose suite runs. Empty: the one uv.lock holds."
+        type: string
+        default: ""
+      contract-api-url:
+        description: "The development API the contract suite calls."
+        type: string
+        default: "https://dev-api.kaianolevine.com"
+      sbom:
+        description: "Have the security stage generate and retain a CycloneDX SBOM."
+        type: boolean
+        default: true
+      # stages-build.yml
+      build-script:
+        description: "astro-site: the script that builds the site. npm-library: run before packing when package.json has it."
+        type: string
+        default: "build"
+      site-dir:
+        description: "astro-site: where the build script writes the site."
+        type: string
+        default: "dist"
+      dockerfile:
+        description: "api-service: the image's Dockerfile."
+        type: string
+        default: "Dockerfile"
+      lambda-handler:
+        description: "python-service: module.function, as infra's `handler`. Empty: no Lambda."
+        type: string
+        default: ""
+      lambda-architecture:
+        description: "python-service: x86_64 | arm64, as infra's `architectures`."
+        type: string
+        default: "x86_64"
+      lambda-trigger:
+        description: "python-service: sqs | schedule, what invokes the function."
+        type: string
+        default: "sqs"
+      lambda-strip:
+        description: "python-service: top-level paths left out of the Lambda zip."
+        type: string
+        default: ""
+      # stages-deploy.yml and stages-verify.yml
+      aws-role-arn:
+        description: "python-service: the production function's CI deploy role."
+        type: string
+        default: ""
+      aws-role-arn-development:
+        description: "python-service: the development function's CI deploy role. Empty: aws-role-arn."
+        type: string
+        default: ""
+      aws-region:
+        description: "python-service: the functions' region."
+        type: string
+        default: ""
+      lambda-function-name:
+        description: "python-service: the production function."
+        type: string
+        default: ""
+      lambda-function-name-development:
+        description: "python-service: the development function. Empty: there is none, and deploy and verify skip development."
+        type: string
+        default: ""
+      railway-service:
+        description: "api-service: the Railway service's name in the project each environment's token is scoped to."
+        type: string
+        default: ""
+      image-repository:
+        description: "api-service: where the image is pushed and the service pulls from. Empty: ghcr.io/<owner>/<repository>."
+        type: string
+        default: ""
+      railway-deploy-minutes:
+        description: "api-service: how long to wait for Railway to report the deployment healthy."
+        type: number
+        default: 15
+      pages-project:
+        description: "astro-site: the Cloudflare Pages project."
+        type: string
+        default: ""
+      cloudflare-account-id:
+        description: "astro-site: the Cloudflare account holding the project."
+        type: string
+        default: ""
+      pages-production-branch:
+        description: "astro-site: the branch production deploys are uploaded as."
+        type: string
+        default: "main"
+      pages-development-branch:
+        description: "astro-site: the branch development deploys are uploaded as."
+        type: string
+        default: "dev"
+      url:
+        description: "api-service: the production service's base URL. astro-site: the production site's URL; empty: its pages.dev address."
+        type: string
+        default: ""
+      url-development:
+        description: "As url, for development."
+        type: string
+        default: ""
+      health-path:
+        description: "api-service: the liveness probe verify polls."
+        type: string
+        default: "/health"
+      version-path:
+        description: "api-service: where the service reports its version."
+        type: string
+        default: "/version"
+      verify-timeout-seconds:
+        description: "How long verify keeps asking the target."
+        type: number
+        default: 600
+      package-name:
+        description: "Libraries: the registry name. Empty: read from pyproject.toml or package.json."
+        type: string
+        default: ""
+      npm-registry:
+        description: "npm-library: the registry the release publishes to."
+        type: string
+        default: "https://registry.npmjs.org"
+
+permissions:
+  contents: read
+
+jobs:
+  # lint, unit, integration, contract and security, and `test`, the gate
+  # over them: in the run, `pipeline / stages / test`.
+  stages:
+    permissions:
+      contents: read
+    uses: $/.github/workflows/stages-test.yml
+    with:
+      profile: ${{ inputs.profile }}
+      python-version: ${{ inputs.python-version }}
+      node-version: ${{ inputs.node-version }}
+      typecheck: ${{ inputs.typecheck }}
+      unit-pytest-args: ${{ inputs.unit-pytest-args }}
+      integration-tests: ${{ inputs.integration-tests }}
+      integration-pytest-args: ${{ inputs.integration-pytest-args }}
+      postgres-image: ${{ inputs.postgres-image }}
+      postgres-database: ${{ inputs.postgres-database }}
+      terraform-dir: ${{ inputs.terraform-dir }}
+      terraform-version: ${{ inputs.terraform-version }}
+      unit-script: ${{ inputs.unit-script }}
+      integration-script: ${{ inputs.integration-script }}
+      contract-suite: ${{ inputs.contract-suite }}
+      contract-suite-version: ${{ inputs.contract-suite-version }}
+      contract-api-url: ${{ inputs.contract-api-url }}
+      sbom: ${{ inputs.sbom }}
+    secrets:
+      CONTRACT_SUITE_API_KEY: ${{ secrets.CONTRACT_SUITE_API_KEY }}
+
+  build:
+    needs: stages
+    permissions:
+      contents: read
+    uses: $/.github/workflows/stages-build.yml
+    with:
+      profile: ${{ inputs.profile }}
+      python-version: ${{ inputs.python-version }}
+      node-version: ${{ inputs.node-version }}
+      build-script: ${{ inputs.build-script }}
+      site-dir: ${{ inputs.site-dir }}
+      dockerfile: ${{ inputs.dockerfile }}
+      lambda-handler: ${{ inputs.lambda-handler }}
+      lambda-architecture: ${{ inputs.lambda-architecture }}
+      lambda-trigger: ${{ inputs.lambda-trigger }}
+      lambda-strip: ${{ inputs.lambda-strip }}
+
+  evaluate-pre:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions: {}
+    uses: $/.github/workflows/stages-evaluate.yml
+    with:
+      phase: pre-release
+      sha: ${{ github.sha }}
+    secrets:
+      api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+
+  release:
+    needs: [build, evaluate-pre]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: $/.github/workflows/release.yml
+    with:
+      artifact-name: ${{ needs.build.outputs.artifact-name }}
+      artifact-digest: ${{ needs.build.outputs.artifact-digest }}
+    # main takes changes only by pull request; the release pushes its
+    # version commit and tag as the promote App, the ruleset's bypass.
+    secrets:
+      app-client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
+      app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+
+  # Development on a push to dev, with the build's version; production on
+  # main when release published, with the release's.
+  deploy:
+    needs: [build, release]
+    if: >-
+      always() && needs.build.result == 'success' &&
+      ((github.ref == 'refs/heads/dev' && github.event_name == 'push') ||
+       (github.ref == 'refs/heads/main' && needs.release.outputs.published == 'true'))
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    uses: $/.github/workflows/stages-deploy.yml
+    with:
+      profile: ${{ inputs.profile }}
+      environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+      version: ${{ github.ref == 'refs/heads/main' && needs.release.outputs.version || needs.build.outputs.version }}
+      artifact-name: ${{ needs.build.outputs.artifact-name }}
+      artifact-digest: ${{ needs.build.outputs.artifact-digest }}
+      lambda-handler: ${{ inputs.lambda-handler }}
+      lambda-architecture: ${{ inputs.lambda-architecture }}
+      lambda-trigger: ${{ inputs.lambda-trigger }}
+      python-version: ${{ inputs.python-version }}
+      lambda-strip: ${{ inputs.lambda-strip }}
+      aws-role-arn: ${{ github.ref == 'refs/heads/main' && inputs.aws-role-arn || (github.ref != 'refs/heads/main' && (inputs.aws-role-arn-development || inputs.aws-role-arn)) || '' }}
+      aws-region: ${{ inputs.aws-region }}
+      lambda-function-name: ${{ github.ref == 'refs/heads/main' && inputs.lambda-function-name || (github.ref != 'refs/heads/main' && inputs.lambda-function-name-development) || '' }}
+      railway-service: ${{ inputs.railway-service }}
+      image-repository: ${{ inputs.image-repository }}
+      railway-deploy-minutes: ${{ inputs.railway-deploy-minutes }}
+      pages-project: ${{ inputs.pages-project }}
+      cloudflare-account-id: ${{ inputs.cloudflare-account-id }}
+      pages-production-branch: ${{ inputs.pages-production-branch }}
+      pages-development-branch: ${{ inputs.pages-development-branch }}
+      node-version: ${{ inputs.node-version }}
+    secrets:
+      railway-token: ${{ github.ref == 'refs/heads/main' && secrets.RAILWAY_TOKEN || (github.ref != 'refs/heads/main' && secrets.RAILWAY_TOKEN_DEVELOPMENT) || '' }}
+      cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
+
+  verify:
+    needs: [build, release, deploy]
+    if: always() && needs.deploy.result == 'success'
+    permissions:
+      contents: read
+      statuses: write
+      packages: read
+      id-token: write
+    uses: $/.github/workflows/stages-verify.yml
+    with:
+      profile: ${{ inputs.profile }}
+      environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+      version: ${{ needs.deploy.outputs.deployed-version || (github.ref == 'refs/heads/main' && needs.release.outputs.version || needs.build.outputs.version) }}
+      build-version: ${{ needs.build.outputs.version }}
+      sha: ${{ github.ref == 'refs/heads/main' && needs.release.outputs.sha || github.sha }}
+      artifact-name: ${{ needs.build.outputs.artifact-name }}
+      artifact-digest: ${{ needs.build.outputs.artifact-digest }}
+      lambda-handler: ${{ inputs.lambda-handler }}
+      aws-role-arn: ${{ github.ref == 'refs/heads/main' && inputs.aws-role-arn || (github.ref != 'refs/heads/main' && (inputs.aws-role-arn-development || inputs.aws-role-arn)) || '' }}
+      aws-region: ${{ inputs.aws-region }}
+      lambda-function-name: ${{ github.ref == 'refs/heads/main' && inputs.lambda-function-name || (github.ref != 'refs/heads/main' && inputs.lambda-function-name-development) || '' }}
+      url: ${{ github.ref == 'refs/heads/main' && inputs.url || (github.ref != 'refs/heads/main' && inputs.url-development) || '' }}
+      health-path: ${{ inputs.health-path }}
+      version-path: ${{ inputs.version-path }}
+      image-repository: ${{ inputs.image-repository }}
+      verify-timeout-seconds: ${{ inputs.verify-timeout-seconds }}
+      pages-project: ${{ inputs.pages-project }}
+      cloudflare-account-id: ${{ inputs.cloudflare-account-id }}
+      pages-development-branch: ${{ inputs.pages-development-branch }}
+      package-name: ${{ inputs.package-name }}
+      npm-registry: ${{ inputs.npm-registry }}
+    secrets:
+      cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
+      discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
+
+  evaluate-post:
+    needs: [release, verify]
+    # Skipped with its reason when nothing was published; otherwise only
+    # after verify passed.
+    if: always() && needs.release.result == 'success' && (needs.release.outputs.published != 'true' || needs.verify.result == 'success')
+    permissions: {}
+    uses: $/.github/workflows/stages-evaluate.yml
+    with:
+      phase: post-release
+      published: ${{ needs.release.outputs.published }}
+      version: ${{ needs.release.outputs.version }}
+      tag: ${{ needs.release.outputs.tag }}
+      sha: ${{ needs.release.outputs.sha }}
+    secrets:
+      api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
