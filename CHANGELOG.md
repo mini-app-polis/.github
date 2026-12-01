@@ -1,3 +1,10 @@
+# [3.40.0](https://github.com/mini-app-polis/.github/compare/v3.39.1...v3.40.0) (2026-12-01)
+
+
+### Features
+
+* **pipeline:** add pipeline.yml, the one workflow a repository calls, and skip a Lambda's development deploy and verify when it has no development function ([1a94583](https://github.com/mini-app-polis/.github/commit/1a945832eb64f919c1cee8c01831c0b5df18db41))
+
 ## [3.39.1](https://github.com/mini-app-polis/.github/compare/v3.39.0...v3.39.1) (2026-12-01)
 
 
