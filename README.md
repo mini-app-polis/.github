@@ -49,7 +49,7 @@ caller and a profile; it does not copy stages. ecosystem-standards
 ADR-0017 records why it runs on GitHub Actions from this repository.
 
 The pipeline's settings that change over time (its current major, the
-canary repository, the soak period and the repositories already moved
+canary repositories, the soak period and the repositories already moved
 onto it) live in `pipeline.yaml` at the root of this repository. Conformance rules and the
 release reconciler read them from there; nothing else restates them.
 
@@ -918,8 +918,8 @@ reaches them before it is released.
   merge to `main` that has a releasable commit, as every other repository
   does (see Versioning below).
 
-- **Canary first.** A new major runs on the canary repository named in
-  `pipeline.yaml` first. It moves to the rest of the fleet after the soak
+- **Canary first.** A new major runs on the canary repositories named in
+  `pipeline.yaml` first, one for each deploy target. It moves to the rest of the fleet after the soak
   period in `pipeline.yaml` has passed with every stage exercised on `dev`
   and `main`, including one reconciler recovery, and no failure caused by
   the pipeline.
@@ -938,8 +938,8 @@ reaches them before it is released.
 Until a repository is on the pipeline, its platform deploys it from a
 branch as today. Every switch below defaults to that, so nothing changes
 until a repository opts in, and a repository's auto-deploy goes off in the
-same change that moves its deploys onto the pipeline: the canary in
-`pipeline.yaml` first, then the rest after its soak. For one repository:
+same change that moves its deploys onto the pipeline: the canaries in
+`pipeline.yaml` first, then the rest after their soak. For one repository:
 
 1. **Environment and secrets.** In the repository, a `production`
    environment, with `main` as its only deployment branch and any
@@ -1316,9 +1316,9 @@ this repository's own pipeline:
    Re-running all jobs is safe for the same reason every re-run is; on
    `main` it asks for one more pre-release evaluation.
 
-A new major runs only on the canary named in `pipeline.yaml` until it
+A new major runs only on the canaries named in `pipeline.yaml` until it
 has soaked (see Changing the pipeline). A bad new major is rolled back on
-the canary alone: its caller pins the previous major again, landed on its
+the canaries alone: each caller pins the previous major again, landed on its
 `dev` and released through its own promotion, and `current_major` in
 `pipeline.yaml` stays where it is. The fix goes out in a later release of
 the new major.
