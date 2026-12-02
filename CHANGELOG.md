@@ -1,3 +1,15 @@
+# [3.42.0](https://github.com/mini-app-polis/.github/compare/v3.41.0...v3.42.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deploy:** let actionlint accept the deploy stage's $/ reference to the railway-cli action ([e5eb0f8](https://github.com/mini-app-polis/.github/commit/e5eb0f8e77db3ece30aff11c0e23fe1eda56167f))
+
+
+### Features
+
+* **deploy:** deploy an api-service by uploading its commit to Railway, which builds it, since pulling a private GHCR image needs Railway Pro ([c9b3718](https://github.com/mini-app-polis/.github/commit/c9b37180d602d06b87d874e077ddc366350aa0c9))
+
 # [3.41.0](https://github.com/mini-app-polis/.github/compare/v3.40.0...v3.41.0) (2026-12-01)
 
 
