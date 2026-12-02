@@ -117,6 +117,11 @@ That is the caller's whole contract with the pipeline:
   ask for, above, whatever the profile: GitHub checks a reusable workflow's
   permissions before any job's `if`. Each job inside `pipeline.yml` is
   granted only its own.
+- **Outputs.** For a job of the caller's own that runs after the pipeline
+  (`needs: pipeline`): `published` (`true` when the commit has a release),
+  `version` (the release's) and `deployed` (`true` when the run changed the
+  deploy target), such as a job that rebuilds a site's pages after a
+  production deploy.
 
 In the run every job's name starts with `pipeline / `: the gate is
 `pipeline / stages / test`, the deploy stage's first job
