@@ -1,3 +1,10 @@
+# [3.46.0](https://github.com/mini-app-polis/.github/compare/v3.45.0...v3.46.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** put website-astro-software, website-astro-wcs and website-astro-wcsmn on the pipeline ([be79c0e](https://github.com/mini-app-polis/.github/commit/be79c0e644633b733f3736c9e41a7440f45d432d))
+
 # [3.45.0](https://github.com/mini-app-polis/.github/compare/v3.44.0...v3.45.0) (2026-12-02)
 
 
