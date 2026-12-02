@@ -6,8 +6,14 @@
 # infra's organization ruleset requires required.yml from the same tag.
 current_major: 3
 
-# The repository a new major runs on first, before the rest of the fleet.
-canary: watcher-cog
+# The repositories a new major runs on first, before the rest of the fleet:
+# one of each kind the pipeline deploys (a Lambda cog, both Railway APIs, a
+# Pages site), so a new major is exercised on every deploy target.
+canary:
+  - watcher-cog
+  - api-deejaytools
+  - api-kaianolevine-com
+  - deejaytools-com
 
 # Days a new major runs on the canary, with every stage exercised and no
 # pipeline-caused failure, before it moves to the fleet.
@@ -21,6 +27,9 @@ soak_days: 7
 # applied after. Missing or empty: none are graded or held.
 on_pipeline:
   - watcher-cog
+  - api-deejaytools
+  - api-kaianolevine-com
+  - deejaytools-com
 
 # The uv every stage installs. The fleet's repositories accept a range in
 # their `[tool.uv] required-version`; this is the one release inside it that

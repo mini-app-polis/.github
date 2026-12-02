@@ -36,7 +36,8 @@ concurrency:
 jobs:
   # The target repository has no profile input here, so its language is
   # read from its files, the way stages-test.yml maps a profile: Python
-  # where there is a pyproject.toml, Node where there is a package.json,
+  # where there is a pyproject.toml, Node where there is a package.json
+  # (with pnpm where there is a pnpm-lock.yaml, npm otherwise),
   # and otherwise the Python audit with pip, which finds no dependencies
   # and says so while the secret scan and static analysis still run.
   language:
@@ -61,7 +62,8 @@ jobs:
             language=python
             if [ -f uv.lock ]; then pm=uv; else pm=pip; fi
           elif [ -f package.json ]; then
-            language=typescript; pm=npm
+            language=typescript
+            if [ -f pnpm-lock.yaml ]; then pm=pnpm; else pm=npm; fi
           else
             language=python; pm=pip
           fi
