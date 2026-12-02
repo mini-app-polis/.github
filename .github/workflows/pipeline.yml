@@ -252,6 +252,18 @@ on:
         description: "npm-library: the registry the release publishes to."
         type: string
         default: "https://registry.npmjs.org"
+    # For a caller's own jobs after the pipeline, such as one that acts on a
+    # fresh production deploy: `needs: pipeline`, then these.
+    outputs:
+      published:
+        description: "\"true\" when the commit has a release after this run (main only), \"false\" otherwise."
+        value: ${{ jobs.release.outputs.published }}
+      version:
+        description: "The release's version, X.Y.Z, or empty."
+        value: ${{ jobs.release.outputs.version }}
+      deployed:
+        description: "\"true\" when this run changed the deploy target, \"false\" when it skipped or deploys nothing."
+        value: ${{ jobs.deploy.outputs.deployed }}
 
 permissions:
   contents: read
