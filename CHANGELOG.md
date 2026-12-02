@@ -1,3 +1,10 @@
+# [3.45.0](https://github.com/mini-app-polis/.github/compare/v3.44.0...v3.45.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** put evaluator-cog, rotator-cog, task-manager-cog, task-refiner-cog, transcription-cog and wiki-curator-cog on the pipeline ([6db2505](https://github.com/mini-app-polis/.github/commit/6db25056e74ae9a07180dd40cca6a71d4dbbd7c1))
+
 # [3.44.0](https://github.com/mini-app-polis/.github/compare/v3.43.0...v3.44.0) (2026-12-02)
 
 
