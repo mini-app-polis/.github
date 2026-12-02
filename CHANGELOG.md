@@ -1,3 +1,10 @@
+# [3.43.0](https://github.com/mini-app-polis/.github/compare/v3.42.0...v3.43.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** put api-deejaytools, api-kaianolevine-com and deejaytools-com on the pipeline as canaries, one per deploy target ([d423a7d](https://github.com/mini-app-polis/.github/commit/d423a7d9809fa2276ba5201029e5c9e612bbac50))
+
 # [3.42.0](https://github.com/mini-app-polis/.github/compare/v3.41.0...v3.42.0) (2026-12-02)
 
 
