@@ -30,6 +30,12 @@ on_pipeline:
   - api-deejaytools
   - api-kaianolevine-com
   - deejaytools-com
+  - evaluator-cog
+  - rotator-cog
+  - task-manager-cog
+  - task-refiner-cog
+  - transcription-cog
+  - wiki-curator-cog
 
 # The uv every stage installs. The fleet's repositories accept a range in
 # their `[tool.uv] required-version`; this is the one release inside it that
