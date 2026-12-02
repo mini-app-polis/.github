@@ -39,7 +39,7 @@ paths:
     ignore:
       # The same `$/` form as stages-test.yml, for the deploy stage's actions
       # and for the Lambda deploy it delegates to.
-      - 'specifying action "\$/\.github/actions/(deploy-decision|fetch-artifact|wrangler)" in invalid format because ref is missing'
+      - 'specifying action "\$/\.github/actions/(deploy-decision|fetch-artifact|railway-cli|wrangler)" in invalid format because ref is missing'
       - 'reusable workflow call "\$/\.github/workflows/lambda-deploy\.yml" at "uses" is not following the format'
   .github/workflows/stages-verify.yml:
     ignore:

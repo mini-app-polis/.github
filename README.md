@@ -477,7 +477,7 @@ thing that changes what runs.
 | Profile | Target | How |
 |---|---|---|
 | `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy). In development with no `lambda-function-name`, none: there is no development function, and the stage skips and says so |
-| `api-service` | Railway | the artifact's image pushed to GHCR, and a new deployment of the Railway service that pulls it |
+| `api-service` | Railway | the artifact's image pushed to GHCR as the deploy record, and the run's commit uploaded to the Railway service, which builds it from the same Dockerfile |
 | `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle |
 | `python-library`, `npm-library` | none: skipped and says why | `release` publishes them |
 | `terraform-infra` | none yet: skipped and says why | its deploy is the apply of the reviewed plan, which needs the state backend and credentials; the repository's own Terraform workflow applies until the plan is a pipeline artifact |
@@ -512,22 +512,26 @@ jobs": it fetches the same artifact from the run by digest and rebuilds
 nothing, and because it reads the target first, a deploy that landed before
 the failure is not done twice.
 
-**Railway.** A Railway service on the pipeline runs an image, not a branch:
-its `.railway/railway.ts` declares the source as
-`image("ghcr.io/<owner>/<repo>:<environment>")`. The stage pushes the
-artifact's image to GHCR under its version (`1.4.0`, or `1.4.0_g0123456789ab`
-in development, since a tag cannot hold `+`) and checks the pushed config
-digest is the artifact's; moves the `<environment>` tag to it; asks Railway's
-public API, with the environment's project token, for a new deployment of
-the service; waits until Railway reports it `SUCCESS`; and only then moves
-`<environment>-deployed`, the record the next run reads. Why this path:
+**Railway.** A Railway service on the pipeline has no source of its own:
+its `.railway/railway.ts` declares no `github()` and no `image()`, so it has
+no branch to deploy from and changes only when the stage deploys it. The
+stage pushes the artifact's image to GHCR under its version (`1.4.0`, or
+`1.4.0_g0123456789ab` in development, since a tag cannot hold `+`) and
+checks the pushed config digest is the artifact's; sets `SOURCE_COMMIT` on
+the service, without a deploy, to the run's commit (Railway passes it to the
+Dockerfile's `ARG SOURCE_COMMIT`); uploads that commit with the Railway CLI
+(`railway up --detach`, the release pinned and checksummed in
+`.github/actions/railway-cli`) under the environment's project token; waits
+until Railway reports the deployment `SUCCESS`; and only then moves
+`<environment>-deployed`, the record the next run reads.
 
-- `railway up` uploads source for Railway to build, so what ran would not
-  be what was built and tested.
-- Pointing the service at a new image reference on each deploy would fight
-  the IaC: `railway-apply.yml` puts back the source `railway.ts` names on
-  its next apply. With one fixed tag per environment, the IaC says where
-  the service's image comes from and the pipeline says what that image is.
+Railway builds the image again from the same commit and Dockerfile, so what
+runs is a rebuild of what was tested, not the tested image itself. The
+tested image would need Railway to pull it, and a private GHCR package can
+be pulled only with registry credentials on the service, which Railway
+offers on its Pro plan alone. On Pro, the service's source can become
+`image("ghcr.io/<owner>/<repo>:<environment>")` with credentials, and the
+stage would move that tag and ask for a deployment instead of uploading.
 
 **Cloudflare Pages.** The stage uploads the site bundle with the wrangler
 locked in `tools/wrangler` (an exact version and its `package-lock.json`,
@@ -955,18 +959,14 @@ same change that moves its deploys onto the pipeline: the canary in
    puts the repository under the organization ruleset (see Enforced and
    subscribed).
 3. **Branch auto-deploy off, in IaC.**
-   - *Railway*: in `.railway/railway.ts`, the service's source moves from
-     `github("<org>/<repo>", { branch: "main", checkSuites: false })` to
-     `image("ghcr.io/<org>/<repo>:production", { autoUpdates: { type: "disabled" } })`,
-     and its `build` settings go (Railway no longer builds it). A service
-     with no `github()` source has no branch to deploy from, and
-     `autoUpdates` off means Railway never moves it to a newer tag on its
-     own. Development, which `railway.ts` does not manage yet (Railway
-     refuses a development-scoped plan), moves to
-     `image("ghcr.io/<org>/<repo>:development")` the same way once it can;
-     until then the development service is changed once on its dashboard,
-     recorded in the pull request. Railway must be able to pull the GHCR
-     package: public, or with registry credentials on the service.
+   - *Railway*: in `.railway/railway.ts`, the service's `github()`
+     source goes, leaving it with none: a service with no source has no
+     branch to deploy from, and changes only when the deploy stage uploads
+     to it. Its `build` settings stay (the Dockerfile builder), since
+     Railway builds what is uploaded. Development, which `railway.ts` does
+     not manage yet (Railway refuses a development-scoped plan), has its
+     source disconnected once on its dashboard, recorded in the pull
+     request.
    - *Cloudflare Pages*: in mini-app-polis/infra, set the project's
      `git_deployments = false` (see that repository's README, "Turning a
      Pages project's Git builds off"). Its Git connection, domains and
@@ -1346,7 +1346,7 @@ release, then release a fix.
 
    | Target | What the re-run does |
    |---|---|
-   | Railway | moves the GHCR `production` tag back to the good release's image, asks Railway for a deployment of it, and once that is healthy moves `production-deployed` to it |
+   | Railway | uploads the good release's commit, which Railway builds, and once that deployment is healthy moves `production-deployed` to the good release's image |
    | Lambda | uploads the good release's zip, and fails unless the function's CodeSha256 is that zip's |
    | Cloudflare Pages | uploads the good release's site bundle as the production branch, carrying its `pipeline-deploy` version and digest |
 
