@@ -1,3 +1,10 @@
+# [3.44.0](https://github.com/mini-app-polis/.github/compare/v3.43.0...v3.44.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** expose published, version and deployed as pipeline.yml outputs, for a caller's jobs after the pipeline ([8105a77](https://github.com/mini-app-polis/.github/commit/8105a77284a837c608a15ff45611b64290658b04))
+
 # [3.43.0](https://github.com/mini-app-polis/.github/compare/v3.42.0...v3.43.0) (2026-12-02)
 
 
