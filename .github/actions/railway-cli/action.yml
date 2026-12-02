@@ -1,0 +1,45 @@
+# Installs the Railway CLI the deploy stage uploads an api-service's commit
+# with (README, "Deploy stage"): one pinned release, checked against the
+# SHA-256 of its Linux x86_64 archive before it runs, so every deploy runs
+# the same reviewed binary. To move it, change both values together: the
+# archive is
+# https://github.com/railwayapp/cli/releases/download/v<version>/railway-v<version>-x86_64-unknown-linux-musl.tar.gz
+#
+# Not npm's @railway/cli: that package fetches the same archive in an
+# install script and checks nothing.
+#
+# Usage, as a step:
+#
+#   - uses: $/.github/actions/railway-cli
+#     id: railway-cli
+#   # then "${{ steps.railway-cli.outputs.bin }}" up ...
+
+name: railway-cli
+description: Install the pipeline's pinned Railway CLI and output its path.
+
+outputs:
+  bin:
+    description: "The railway executable."
+    value: ${{ steps.install.outputs.bin }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        VERSION: "5.77.1"
+        SHA256: "6fdd7cc755a430c42eb742b698dfc6d8985f415af55ad8424a96a596cf7032c6"
+      run: |
+        set -euo pipefail
+        dir="${RUNNER_TEMP}/pipeline-railway"
+        rm -rf "${dir}"
+        mkdir -p "${dir}"
+        archive="${dir}/railway.tar.gz"
+        curl -sSfL --retry 5 --retry-all-errors --max-time 120 -o "${archive}" \
+          "https://github.com/railwayapp/cli/releases/download/v${VERSION}/railway-v${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+        echo "${SHA256}  ${archive}" | sha256sum --check --strict
+        tar -xzf "${archive}" -C "${dir}" railway
+        bin="${dir}/railway"
+        "${bin}" --version
+        echo "bin=${bin}" >> "${GITHUB_OUTPUT}"

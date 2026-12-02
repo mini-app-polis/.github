@@ -4,8 +4,9 @@
 #
 #   python-service   the Lambda zip, through lambda-deploy.yml; nothing in
 #                    development when there is no development function
-#   api-service      the container image, pushed to GHCR and deployed by the
-#                    Railway service that pulls it
+#   api-service      the commit, uploaded to the Railway service, which builds
+#                    it from the Dockerfile; the artifact's image goes to GHCR
+#                    as the record of what the service runs
 #   astro-site       the site bundle, uploaded to Cloudflare Pages with the
 #                    pipeline's locked wrangler
 #   python-library,  nothing: release publishes them, and says so
@@ -305,7 +306,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
-      packages: write # api-service: push the image to GHCR for Railway to pull
+      packages: write # api-service: push the image to GHCR, the deploy record
     outputs:
       deployed-version: ${{ steps.result.outputs.deployed-version }}
       deployed: ${{ steps.result.outputs.deployed }}
@@ -429,12 +430,15 @@ jobs:
 
       # ---- Railway (api-service) -----------------------------------------
       #
-      # The service's source is the image tag named for the environment
-      # (ghcr.io/<owner>/<repo>:production), declared in the repository's
-      # .railway/railway.ts. The deploy pushes the image under its version,
-      # moves the environment tag to it, asks Railway for a deployment, and
-      # waits for Railway to report it healthy. Only then does it move
-      # <environment>-deployed, the record the next run reads.
+      # The service has no source of its own (no branch, no image), so it
+      # changes only when this stage deploys it. The deploy pushes the
+      # artifact's image to GHCR under its version, uploads the run's commit
+      # to the service with the Railway CLI (Railway builds it from the same
+      # Dockerfile), and waits for Railway to report it healthy. Only then
+      # does it move <environment>-deployed, the record the next run reads.
+      # Railway builds from the commit rather than pulling the image because
+      # pulling a private GHCR image needs registry credentials, which
+      # Railway offers only on its Pro plan (README, "Railway").
       - name: "Railway: the image's names"
         id: image
         if: needs.plan.outputs.kind == 'railway' && inputs.target == 'live'
@@ -452,7 +456,6 @@ jobs:
             echo "repo=${repo}"
             # A tag cannot hold "+".
             echo "version-tag=${VERSION//+/_}"
-            echo "environment-tag=${ENVIRONMENT}"
             echo "record-tag=${ENVIRONMENT}-deployed"
             echo "auth=${RUNNER_TEMP}/ghcr-auth.json"
           } >> "$GITHUB_OUTPUT"
@@ -580,7 +583,6 @@ jobs:
           ID: ${{ steps.local.outputs.id }}
           REPO: ${{ steps.image.outputs.repo }}
           VERSION_TAG: ${{ steps.image.outputs.version-tag }}
-          ENVIRONMENT_TAG: ${{ steps.image.outputs.environment-tag }}
           REGISTRY_AUTH_FILE: ${{ steps.image.outputs.auth }}
         run: |
           set -euo pipefail
@@ -590,17 +592,36 @@ jobs:
             echo "::error::${REPO}:${VERSION_TAG} is ${pushed}, not the artifact's image ${ID}."
             exit 1
           fi
-          # The tag the service pulls.
-          skopeo copy --retry-times 3 "docker://${REPO}:${VERSION_TAG}" "docker://${REPO}:${ENVIRONMENT_TAG}"
-          echo "${REPO}:${ENVIRONMENT_TAG} -> ${VERSION_TAG} (${ID})"
+          echo "${REPO}:${VERSION_TAG} is ${ID}"
 
-      # Railway's public API, with the environment's project token: the
-      # token names the project and environment, the service is found by
-      # name, and a new deployment of it pulls the environment tag.
+      # The commit this run built, which Railway builds again. A re-run of
+      # an older run (a rollback) checks out that run's commit.
+      - name: "Railway: check out the commit"
+        if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: railway-source
+          persist-credentials: false
+
+      - name: "Railway: install the pinned CLI"
+        id: railway-cli
+        if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true'
+        uses: $/.github/actions/railway-cli
+
+      # Railway's public API and its CLI, with the environment's project
+      # token: the token names the project and environment, and the service
+      # is found by name. SOURCE_COMMIT is set on the service without a
+      # deploy of its own; Railway passes a service variable to a Dockerfile
+      # ARG of the same name, so /version reports the commit as the
+      # pipeline's own image does. `railway up --detach` uploads the commit
+      # and returns; the deployment it made is the newest one created since,
+      # and is polled until Railway reports it healthy.
       - name: "Railway: deploy and wait until healthy"
         if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true'
+        working-directory: railway-source
         env:
           RAILWAY_TOKEN: ${{ secrets.railway-token }}
+          RAILWAY: ${{ steps.railway-cli.outputs.bin }}
           SERVICE: ${{ inputs.railway-service }}
           WAIT_MINUTES: ${{ inputs.railway-deploy-minutes }}
         run: |
@@ -633,8 +654,24 @@ jobs:
             echo "::error::No service named '${SERVICE}' in the project this token is scoped to."
             exit 1
           fi
-          deployment="$(gql 'mutation($s: String!, $e: String!) { serviceInstanceDeployV2(serviceId: $s, environmentId: $e) }' \
-            "$(jq -cn --arg s "${service}" --arg e "${environment}" '{s: $s, e: $e}')" | jq -r '.data.serviceInstanceDeployV2')"
+          gql 'mutation($i: VariableUpsertInput!) { variableUpsert(input: $i) }' \
+            "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" --arg v "${GITHUB_SHA}" \
+              '{i: {projectId: $p, environmentId: $e, serviceId: $s, name: "SOURCE_COMMIT", value: $v, skipDeploys: true}}')" > /dev/null
+          # A little before now, against the two clocks' skew.
+          started=$(( $(date +%s) - 30 ))
+          "${RAILWAY}" up --detach --service "${SERVICE}" --message "pipeline-deploy version=${VERSION} artifact=${ARTIFACT_DIGEST}"
+          deployment=""
+          for _ in $(seq 1 20); do
+            deployment="$(gql 'query($i: DeploymentListInput!) { deployments(first: 5, input: $i) { edges { node { id createdAt } } } }' \
+              "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" '{i: {projectId: $p, environmentId: $e, serviceId: $s}}')" \
+              | jq -r --argjson t "${started}" '[.data.deployments.edges[].node | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $t)] | sort_by(.createdAt) | last | .id // empty')"
+            [ -n "${deployment}" ] && break
+            sleep 3
+          done
+          if [ -z "${deployment}" ]; then
+            echo "::error::Railway took the upload but shows no deployment of ${SERVICE} created since the upload."
+            exit 1
+          fi
           echo "Railway deployment ${deployment} of ${SERVICE}"
           deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
           while :; do
