@@ -1,3 +1,10 @@
+## [3.46.1](https://github.com/mini-app-polis/.github/compare/v3.46.0...v3.46.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **pipeline:** build and deploy a release with its own version, not the one before ([8c3ecfc](https://github.com/mini-app-polis/.github/commit/8c3ecfcfa9a1f95c0cc94391425d9b8458111964))
+
 # [3.46.0](https://github.com/mini-app-polis/.github/compare/v3.45.0...v3.46.0) (2026-12-02)
 
 
