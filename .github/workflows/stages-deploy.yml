@@ -603,6 +603,16 @@ jobs:
           path: railway-source
           persist-credentials: false
 
+      # As the build stage did before it built the image: the run's commit
+      # comes before the release commit that writes the version on main.
+      # Development deploys no release, and its commit goes up as it is.
+      - name: "Railway: write the release's version"
+        if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true' && inputs.environment == 'production'
+        uses: $/.github/actions/release-version
+        with:
+          version: ${{ inputs.version }}
+          working-directory: railway-source
+
       - name: "Railway: install the pinned CLI"
         id: railway-cli
         if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true'

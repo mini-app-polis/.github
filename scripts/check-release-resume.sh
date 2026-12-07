@@ -117,10 +117,11 @@ finish() {
 
 # The release commit @semantic-release/git pushes: CHANGELOG and the notes
 # in the message body.
+skip="skip ci"
 release_commit() {
   echo "## $1" >> CHANGELOG.md
   git add CHANGELOG.md
-  git commit --quiet --message "chore(release): $1 [skip ci]" --message "* notes for $1"
+  git commit --quiet --message "chore(release): $1 [${skip}]" --message "* notes for $1"
 }
 
 remote_tags() {
@@ -196,6 +197,8 @@ grep -qi "the next release version is 1.1.0" "${scratch}/1d.log" || { cat "${scr
 echo "::endgroup::"
 
 echo "::group::2. tag pushed, GitHub release missing"
+# This release commit says [skip actions], the other marker the fleet uses.
+skip="skip actions"
 # The second commit's release: commit and tag pushed, then the GitHub
 # plugin failed.
 cd "${scratch}/run-1d"

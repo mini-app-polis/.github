@@ -379,14 +379,25 @@ The Lambda zip is made by the `lambda-zip` action, which `lambda-deploy.yml`
 also runs when it is not given an artifact, so the zip and its three guards
 (see Shared Lambda deploy) are one piece of code wherever it is built.
 
-**Version.** The build's version is the one the commit declares, in
+**Version.** The build's version is the one the files declare, in
 `pyproject.toml` or `package.json`, with `+g` and the commit's first 12 hex
-digits: `1.4.0+g0123456789ab`. It says what the build is, the commit that
-declares 1.4.0, and it orders after that release and before the next. It
-labels the artifact; the files are built exactly as the commit has them.
-semantic-release's next version is not used: it is known only to a release
-run, on `main`, with the tag history and a token, and `build` runs on every
-event, pull requests included.
+digits: `1.4.0+g0123456789ab`. It labels the artifact.
+
+On a push to `main` the run goes on to release what it builds, and the
+release commit that writes the new version is made only after the build. So
+`pipeline.yml` passes `release: true`, and the stage first writes the coming
+release's version into the version files with the `release-version` action:
+what is built, and so what is deployed, reports the release it ships as. The
+version comes from the release stage's own tooling (`release-state.sh`, then
+a dry run of the locked semantic-release with the repository's
+commit-analyzer settings) against a local copy of the history, so the stage
+needs no write token. The files are written by the repository's own
+`prepareCmd` in `.releaserc.json`, as the release commit writes them, and the
+stage fails if the build would then declare anything else. A re-run after the
+release was cut finds that release and builds, or reuses, the same version. A
+push with nothing to release, and every run off `main`, builds the files
+exactly as the commit has them. `scripts/test-release-version.sh` proves each
+case.
 
 **Build-time values.** A site bakes some values into its bundle when it
 is built (its API's URL, its Clerk publishable key), and they differ per
@@ -522,7 +533,9 @@ its `.railway/railway.ts` declares no `github()` and no `image()`, so it has
 no branch to deploy from and changes only when the stage deploys it. The
 stage pushes the artifact's image to GHCR under its version (`1.4.0`, or
 `1.4.0_g0123456789ab` in development, since a tag cannot hold `+`) and
-checks the pushed config digest is the artifact's; sets `SOURCE_COMMIT` on
+checks the pushed config digest is the artifact's; in production writes the
+release's version into the commit's version files, as the build stage did
+(see Build stage, "Version"); sets `SOURCE_COMMIT` on
 the service, without a deploy, to the run's commit (Railway passes it to the
 Dockerfile's `ARG SOURCE_COMMIT`); uploads that commit with the Railway CLI
 (`railway up --detach`, the release pinned and checksummed in
@@ -530,7 +543,7 @@ Dockerfile's `ARG SOURCE_COMMIT`); uploads that commit with the Railway CLI
 until Railway reports the deployment `SUCCESS`; and only then moves
 `<environment>-deployed`, the record the next run reads.
 
-Railway builds the image again from the same commit and Dockerfile, so what
+Railway builds the image again from the same files and Dockerfile, so what
 runs is a rebuild of what was tested, not the tested image itself. The
 tested image would need Railway to pull it, and a private GHCR package can
 be pulled only with registry credentials on the service, which Railway
@@ -602,13 +615,12 @@ profile: GitHub checks a reusable workflow's permissions before any job's
       cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
 ```
 
-**What a running service reports.** On `main` the artifact is built from
-the commit `release` versions, before the release commit that writes the
-new version into the version files, so a service built from it reports the
-version that commit declared, not the release. That is why the skip check
-reads the target's own record of the artifact (its image, its zip, its
-upload) rather than the service's version endpoint, and why `verify` reads
-that record too (see Verify stage).
+**What a running service reports.** In production, the release it was
+deployed as (see Build stage, "Version"); in development, the version its
+commit declares, which every build of that version shares. That is why the
+skip check reads the target's own record of the artifact (its image, its zip,
+its upload) rather than the service's version endpoint, and why `verify`
+reads that record too (see Verify stage).
 
 ### Verify stage
 
@@ -618,26 +630,22 @@ backoff until the answer is yes or the time is up. A timeout fails the job,
 posts to the Discord errors channel and records the release as not
 verified.
 
-**What "verified" means.** A service built on `main` reports the version
-its commit declared, which is the version before this release (see Deploy
-stage, "What a running service reports"). On `dev`, every build of a commit
-reports the same declared version, and a service that pulls an image has no
-Git commit to report. So the stage does not take a service's word for the
+**What "verified" means.** A service in production reports its release (see
+Deploy stage, "What a running service reports"). On `dev`, every build
+reports the version its commit declares, whichever commit that is. So the stage does not take a service's word for the
 release alone. For each target it reads the deploy record, which ties the
 release to the exact artifact, and then asks the running target itself:
 
 | Target | Verified when | What it rules out |
 |---|---|---|
-| Railway (`api-service`) | the GHCR deploy record `<environment>-deployed` holds the image pushed for this version (the deploy stage moves it only after Railway reports that deployment healthy), and then, at `url`, `/health` answers `{"status": "ok"}` and `/version` reports one of: the release, the build's version, or what the build declares (the build's version without its `+g` part) | a record left on another image; a service down or unhealthy at its public address; an older build still answering (on `main`, the previous deploy reports an older declared version) |
+| Railway (`api-service`) | the GHCR deploy record `<environment>-deployed` holds the image pushed for this version (the deploy stage moves it only after Railway reports that deployment healthy), and then, at `url`, `/health` answers `{"status": "ok"}` and `/version` reports one of: the release, the build's version, or what the build declares (the build's version without its `+g` part) | a record left on another image; a service down or unhealthy at its public address; an older build still answering (in production, the previous deploy reports the previous release) |
 | Lambda (`python-service`) | `get-function-configuration` reports the function `Active`, its `LastUpdateStatus` `Successful`, and its `CodeSha256` that of the artifact's zip | an update still in progress or failed; any other code |
 | Cloudflare Pages (`astro-site`) | the site at `url` answers, and the deployment Pages serves in the environment carries `pipeline-deploy version=<this version> artifact=<this digest>` | a site that does not answer; a Git build or another upload being served |
 | PyPI (`python-library`), npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
 | `terraform-infra`, `shared-workflows` | nothing: the stage skips and says why | |
 
-The service check is the one that still leans on what the build declares.
-Once a service reports the build it is running (its build's version, with
-the `+g` part, or the release itself), the same check matches that exactly
-and nothing in this stage changes. `/health` is polled because it is the
+In production the build declares the release, so the service check there
+accepts the release alone. `/health` is polled because it is the
 fleet's liveness probe: it answers with no auth and no database query, so
 the stage touches no dependency of the service.
 
@@ -1022,7 +1030,8 @@ reports holds a pull request open for good.
   must verify in each environment, twice in production, and, with the
   stand-in serving another version, time out, fail its job, post to the
   stand-in Discord and record the release as not verified. `verify decision
-  check` runs `scripts/test-verify-decision.sh`. The `fixture` job runs the release stage twice on one commit,
+  check` runs `scripts/test-verify-decision.sh`. `release version check`
+  runs `scripts/test-release-version.sh`. The `fixture` job runs the release stage twice on one commit,
   re-runs it after each way it can stop partway, and, for the Python fixtures, the local `python-checks` action with
   every check in one job as `python-test.yml` runs it (not
   `python-test.yml` itself, which runs the published action and so would
@@ -1180,7 +1189,7 @@ checking:
 
 | Record | Where | Written by |
 |---|---|---|
-| The release tag `vX.Y.Z` | on the release commit, `chore(release): X.Y.Z [skip ci]` | `release` |
+| The release tag `vX.Y.Z` | on the release commit, `chore(release): X.Y.Z [skip ci]` (or `[skip actions]`) | `release` |
 | The GitHub release | the repository's Releases | `release` |
 | The major tag `vN` | in a repository that keeps major tags, on the newest release of that major | `release` (`move-major-tag.sh`) |
 | What production runs | Railway: the GHCR tag `production-deployed`. Lambda: the function's CodeSha256. Pages: the served deployment's `pipeline-deploy version=… artifact=…` message | `deploy` |
@@ -1674,7 +1683,7 @@ Running the release again on a released commit cuts nothing, and running
 it again after it failed partway finishes it. Before semantic-release, the
 action's `release-state.sh` looks for this commit's release: a `vX.Y.Z`
 tag on it, or the release commit `@semantic-release/git` pushed on top of
-it (`chore(release): X.Y.Z [skip ci]`). When there is one, semantic-release
+it (`chore(release): X.Y.Z [skip ci]`, or `[skip actions]`). When there is one, semantic-release
 does not run, and the action finishes what that release is missing:
 
 | Stopped after | A re-run |

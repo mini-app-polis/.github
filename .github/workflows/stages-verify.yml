@@ -84,7 +84,7 @@ on:
         type: string
         required: true
       build-version:
-        description: "The build stage's version (X.Y.Z+g<sha>). A service built before the release commit reports what that commit declares; this says what that is. Empty: version."
+        description: "The build stage's version (X.Y.Z+g<sha>). A service may report it, or it without its +g part: what the build declares. Empty: version."
         type: string
         default: ""
       sha:

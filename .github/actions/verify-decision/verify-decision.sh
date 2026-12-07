@@ -9,13 +9,11 @@
 #           version in development);
 #         - build-version, the build stage's version (X.Y.Z+g<sha>), for a
 #           service that reports what it was built as;
-#         - each of those without its "+..." part: what the commit
+#         - each of those without its "+..." part: what the build
 #           declares in pyproject.toml or package.json, and so what a
-#           service built from it reports today.
-#       On main the artifact is built before the release commit writes the
-#       new version, so a service built from it reports the version its
-#       commit declared (README, "Verify stage", says why that is accepted
-#       and what else is checked alongside it).
+#           service built from it reports.
+#       On main the build declares the release it ships as (README, "Build
+#       stage", "Version"), so there they come to the release alone.
 #
 #   compare <reported> <want>...
 #       Prints "match", "mismatch" or "pending" on the first line and the
