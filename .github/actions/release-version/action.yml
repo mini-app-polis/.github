@@ -1,0 +1,75 @@
+# Write a release's version into the checkout's version files before
+# anything is built from it, so what is built reports the release it ships
+# as. The release commit that writes them on main is made only after the
+# build (README, "Build stage", "Version").
+#
+#   version given   that version (the deploy stage, whose release is cut)
+#   version empty   the version the release stage will cut for this commit,
+#                   or already cut on an earlier attempt (the build stage).
+#                   Nothing releasable: nothing is written, and the output
+#                   is empty
+#
+# The next version comes from the release stage's own tooling: its
+# release-state.sh, then semantic-release from the same lockfile, as a dry
+# run of the repository's commit-analyzer against a local copy of the
+# history. It needs no token and reaches nothing, so the build stage keeps
+# its read-only one. The files are written by the repository's own
+# prepareCmd (.releaserc.json, @semantic-release/exec), as the release
+# commit writes them.
+#
+# The checkout needs fetch-depth: 0 when `version` is empty.
+
+name: release-version
+description: Write a release's version into the checkout's version files, as the release commit will.
+
+inputs:
+  version:
+    description: "X.Y.Z to write. Empty: the version this commit's release has or will have."
+    required: false
+    default: ""
+  working-directory:
+    description: The checkout to write in.
+    required: false
+    default: "."
+  node-version:
+    description: Node.js version to run the release tooling under, as the semantic-release action's.
+    required: false
+    default: "22"
+
+outputs:
+  version:
+    description: The version written, X.Y.Z, or empty when this commit releases nothing.
+    value: ${{ steps.write.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    # The release stage's lockfile, installed as it installs it.
+    - name: Install the locked release tooling
+      if: inputs.version == ''
+      shell: bash
+      working-directory: ${{ github.action_path }}/../../../tools/semantic-release
+      run: npm ci --ignore-scripts --no-audit --no-fund
+
+    - name: Write the release's version
+      id: write
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        version="${VERSION}"
+        if [ -z "${version}" ]; then
+          version="$(bash "${GITHUB_ACTION_PATH}/next-version.sh")"
+        fi
+        if [ -z "${version}" ]; then
+          echo "This commit releases nothing; the version files are left as they are."
+        else
+          node "${GITHUB_ACTION_PATH}/write-version.mjs" "${version}"
+        fi
+        echo "version=${version}" >> "${GITHUB_OUTPUT}"

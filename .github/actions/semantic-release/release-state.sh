@@ -16,7 +16,8 @@
 #   3. the release commit @semantic-release/git pushed on top of it: the
 #      next commit on the release branch, whose first parent is this commit
 #      and whose subject is the fleet's release message,
-#      `chore(release): X.Y.Z [skip ci]`. Its tag may or may not be there.
+#      `chore(release): X.Y.Z [skip ci]`, or `[skip actions]` (VER-009). Its
+#      tag may or may not be there.
 #
 # None of them: `state=release`, and semantic-release runs as it always has.
 # Otherwise `state=finish`: semantic-release does not run (it would refuse,
@@ -66,7 +67,7 @@ major_tags="${MAJOR_TAGS:-auto}"
 # The fleet's release tags and release commit subject (.releaserc's
 # @semantic-release/git message). No fleet repository cuts prereleases.
 semver_tag='^v[0-9]+\.[0-9]+\.[0-9]+$'
-release_subject='^chore\(release\): ([0-9]+\.[0-9]+\.[0-9]+)( \[skip ci\])?$'
+release_subject='^chore\(release\): ([0-9]+\.[0-9]+\.[0-9]+)( \[skip (ci|actions)\])?$'
 
 refuse() {
   echo "::error::$*" >&2

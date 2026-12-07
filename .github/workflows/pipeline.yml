@@ -304,6 +304,9 @@ jobs:
     uses: $/.github/workflows/stages-build.yml
     with:
       profile: ${{ inputs.profile }}
+      # As the release job's `if`: the build is then the release's, and
+      # reports its version.
+      release: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
       python-version: ${{ inputs.python-version }}
       node-version: ${{ inputs.node-version }}
       build-script: ${{ inputs.build-script }}

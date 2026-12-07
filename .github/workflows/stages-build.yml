@@ -46,6 +46,10 @@ on:
         description: "How long the build job may run."
         type: number
         default: 30
+      release:
+        description: "The run goes on to the release stage: build the version it will cut, written into the version files first. False builds the files exactly as the commit has them."
+        type: boolean
+        default: false
       python-version:
         description: "Python profiles: the runtime the repository deploys to."
         type: string
@@ -101,7 +105,7 @@ on:
         description: "The name of the artifact holding the build's CycloneDX SBOM; empty when there is no artifact."
         value: ${{ jobs.build.outputs.sbom-name }}
       version:
-        description: "The build's version: the version the commit declares, then +g and the commit's first 12 hex digits."
+        description: "The build's version: the version the commit declares (with `release`, the one its release will have), then +g and the commit's first 12 hex digits."
         value: ${{ jobs.build.outputs.version }}
       reused:
         description: "true when the artifact was already in the run and was taken rather than rebuilt."
@@ -151,27 +155,39 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The coming release's version is worked out from the history and
+          # the tags; nothing else needs them.
+          fetch-depth: ${{ inputs.release && '0' || '1' }}
+
+      # Before anything reads the version. The release commit that writes it
+      # on main comes after the build, and what is built here is what is
+      # deployed, so without this it would report the release before.
+      - name: Write the coming release's version
+        id: release-version
+        if: inputs.release && inputs.profile != 'terraform-infra' && inputs.profile != 'shared-workflows'
+        uses: $/.github/actions/release-version
+        with:
+          working-directory: ${{ inputs.working-directory }}
 
       # What the profile builds, the version and the artifact's name. An
       # unknown profile fails here; one with nothing to build says why and
       # stops.
       #
-      # The version is the one the commit declares with +g and the commit's
+      # The version is the one the files declare, which on a release run is
+      # the coming release's (the step above), with +g and the commit's
       # first 12 hex digits. A Python repository declares it in pyproject.toml,
       # as project.version or, when the version is dynamic, in the file its
       # [tool.hatch.version] path names (hatch's own pattern); a Node one in
-      # package.json. The result is a label
-      # for "built from this commit, which declares that version", which
-      # orders after that release and before the next. It is not the version
-      # semantic-release would cut: that is known only to a release run, on
-      # main, with the tag history and a token, and the build runs on every
-      # event. The files are built exactly as the commit has them.
+      # package.json. On any other run the files are as the commit has them,
+      # and the result says "built from this commit, which declares that
+      # version".
       - name: Decide what is built
         id: plan
         env:
           PROFILE: ${{ inputs.profile }}
           HANDLER: ${{ inputs.lambda-handler }}
           DOCKERFILE: ${{ inputs.dockerfile }}
+          RELEASE_VERSION: ${{ steps.release-version.outputs.version }}
         run: |
           set -euo pipefail
           skip() {
@@ -225,6 +241,10 @@ jobs:
           esac
           if [ -z "${declared}" ]; then
             echo "::error::No version to label the build with: pyproject.toml declares neither project.version nor a dynamic version in the file [tool.hatch.version] path names, or package.json has no version."
+            exit 1
+          fi
+          if [ -n "${RELEASE_VERSION}" ] && [ "${declared}" != "${RELEASE_VERSION}" ]; then
+            echo "::error::The coming release is ${RELEASE_VERSION}, but the build would declare ${declared}: the prepareCmd in .releaserc.json does not write the file the build reads its version from."
             exit 1
           fi
           version="${declared}+g${GITHUB_SHA:0:12}"
