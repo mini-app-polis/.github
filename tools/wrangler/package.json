@@ -3,7 +3,7 @@
   "private": true,
   "description": "The wrangler the deploy stage uploads Cloudflare Pages sites with, locked so every deploy runs the same reviewed release. Moved by Dependabot.",
   "dependencies": {
-    "wrangler": "4.168.0"
+    "wrangler": "4.169.1"
   },
   "overrides": {
     "ws": "^8.23.0"
