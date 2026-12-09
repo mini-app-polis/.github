@@ -21,9 +21,12 @@
 #                    pypi-publish action, because PyPI's trusted publishing
 #                    accepts only a job the library's own workflow defines
 #   npm-library      nothing: release publishes it, and says so
-#   terraform-infra  nothing yet: its deploy is the apply of the reviewed
-#                    plan, which needs the state backend and credentials;
-#                    infra's own terraform.yml applies until then
+#   terraform-infra  in production, from main: plan again under the lock,
+#                    refuse destroys the pull request did not allow, apply,
+#                    then apply each further root (infra's rulesets/) on
+#                    every run, since what it holds is read from outside the
+#                    repository. Development has no state of its own: the
+#                    test stages plan every commit, and main is applied
 #   shared-workflows nothing: the release moves the major tag
 #
 # A profile with nothing to deploy still runs the stage, which says why in
@@ -58,6 +61,7 @@
 #         contents: read
 #         id-token: write
 #         packages: write
+#         pull-requests: read
 #       uses: mini-app-polis/.github/.github/workflows/stages-deploy.yml@v3
 #       with:
 #         profile: api-service
@@ -69,9 +73,11 @@
 #       secrets:
 #         railway-token: ${{ secrets.RAILWAY_TOKEN }}
 #
-# The caller grants id-token: write and packages: write whatever its
-# profile: GitHub checks a reusable workflow's permissions before any job's
-# `if`, and the Lambda deploy needs the one, the image push the other.
+# The caller grants id-token: write, packages: write and pull-requests: read
+# whatever its profile: GitHub checks a reusable workflow's permissions
+# before any job's `if`, and the Lambda deploy and the Terraform apply need
+# the first, the image push the second, the apply's allow-destroy check the
+# third.
 #
 # The actions are named with `$/`, which resolves to this repository at the
 # commit of this file, so a caller pinned to a tag gets every part of the
@@ -190,7 +196,40 @@ on:
         description: "astro-site: the Node release line wrangler runs on."
         type: string
         default: "22"
+      terraform-dir:
+        description: "terraform-infra: the Terraform root to apply."
+        type: string
+        default: ""
+      terraform-version:
+        description: "terraform-infra: the Terraform the apply runs."
+        type: string
+        default: "1.16.2"
+      terraform-roots:
+        description: "terraform-infra: further roots, whitespace-separated, applied after terraform-dir on every production run (infra's rulesets/)."
+        type: string
+        default: ""
+      terraform-prepare-commands:
+        description: "terraform-infra: shell commands run from the checkout before init, for files the configuration reads that are not committed."
+        type: string
+        default: ""
+      terraform-apply-followup-commands:
+        description: "terraform-infra: shell commands run after a successful apply of terraform-dir, with TF_PLAN_JSON and TF_STATE_JSON naming the applied plan and the state as JSON. A failure warns and never fails the deploy."
+        type: string
+        default: ""
+      aws-apply-role-arn:
+        description: "terraform-infra: the role the apply assumes by OIDC; it trusts the repository's production environment. Empty: no AWS credentials."
+        type: string
+        default: ""
     secrets:
+      TERRAFORM_APPLY_ENV:
+        description: "terraform-infra: the apply's provider credentials, one NAME=value a line (CLOUDFLARE_API_TOKEN=..., DOPPLER_TOKEN=...). Kept as a secret of the repository's `production` environment, which the apply job runs in, so no other job can read it."
+        required: false
+      TERRAFORM_APPLY_APP_CLIENT_ID:
+        description: "terraform-infra: the GitHub App the apply mints a token from for the GitHub provider; a `production` environment secret."
+        required: false
+      TERRAFORM_APPLY_APP_PRIVATE_KEY:
+        description: "terraform-infra: that App's private key; a `production` environment secret."
+        required: false
       railway-token:
         description: "api-service: a Railway project token scoped to this environment. Never an account or workspace token."
         required: false
@@ -200,10 +239,10 @@ on:
     outputs:
       deployed-version:
         description: "The version the target runs after this stage, deployed now or already there; empty when the profile deploys nothing."
-        value: ${{ jobs.deploy.outputs.deployed-version || jobs.lambda.outputs.deployed-version || jobs.lambdas-result.outputs.deployed-version }}
+        value: ${{ jobs.deploy.outputs.deployed-version || jobs.lambda.outputs.deployed-version || jobs.lambdas-result.outputs.deployed-version || jobs.terraform.outputs.deployed-version }}
       deployed:
         description: "\"true\" when this run changed the target, \"false\" when it skipped or the profile deploys nothing."
-        value: ${{ jobs.deploy.outputs.deployed || jobs.lambda.outputs.deployed || jobs.lambdas-result.outputs.deployed }}
+        value: ${{ jobs.deploy.outputs.deployed || jobs.lambda.outputs.deployed || jobs.lambdas-result.outputs.deployed || jobs.terraform.outputs.deployed }}
 
 permissions:
   contents: read
@@ -292,8 +331,14 @@ jobs:
               kind=none
               reason="An npm library is published to its registry by the release stage. There is nothing to deploy." ;;
             terraform-infra)
-              kind=none
-              reason="This profile's deploy is the apply of the reviewed plan, which needs the state backend and the providers' credentials. Until the plan is a pipeline artifact, the repository's own Terraform workflow applies it." ;;
+              if [ "${ENVIRONMENT}" = development ]; then
+                kind=none
+                reason="Terraform has one state, production's: every commit is planned in the test stages, and main is applied. There is nothing to apply to development."
+              elif [ "${TARGET}" = fake ]; then
+                kind=none
+                reason="The self-test's stand-in does not apply Terraform: an apply needs the state backend and the providers' credentials. The plan the test stages make of the fixture is its proof."
+              else kind=terraform
+              fi ;;
             shared-workflows)
               kind=none
               reason="This profile has no deploy: its release moves the major tag, and callers run the workflows from that tag." ;;
@@ -305,7 +350,7 @@ jobs:
               exit 1 ;;
           esac
 
-          if [ "${kind}" != none ]; then
+          if [ "${kind}" != none ] && [ "${kind}" != terraform ]; then
             if [ -z "${ARTIFACT_NAME}" ] || [ -z "${ARTIFACT_DIGEST}" ]; then
               echo "::error::${PROFILE} deploys the build's artifact: pass the build stage's artifact-name and artifact-digest."
               exit 1
@@ -341,6 +386,7 @@ jobs:
           if [ "${kind}" = lambda ] && [ "${TARGET}" = live ]; then
             if [ -n "${SPEC}" ]; then route=lambdas; else route=lambda; fi
           fi
+          if [ "${kind}" = terraform ]; then route=terraform; fi
           # Only a live production deploy waits on the production
           # environment; a skip, or the stand-in, has nothing to protect.
           github_environment=""
@@ -354,9 +400,15 @@ jobs:
             echo "github-environment=${github_environment}"
           } >> "$GITHUB_OUTPUT"
           echo "${PROFILE} to ${ENVIRONMENT}: ${kind} (${TARGET}), via the ${route} job"
+          # Terraform cuts no release, so the guard on its version does not
+          # apply: it applies main, and nothing else.
+          if [ "${kind}" = terraform ] && [ "${GITHUB_REF}" != refs/heads/main ]; then
+            echo "::error::Terraform applies from main only; this run is on '${GITHUB_REF}'."
+            exit 1
+          fi
 
       - name: May this run deploy to the environment
-        if: steps.kind.outputs.kind != 'none'
+        if: steps.kind.outputs.kind != 'none' && steps.kind.outputs.kind != 'terraform'
         uses: $/.github/actions/deploy-decision
         with:
           mode: guard
@@ -1003,4 +1055,181 @@ jobs:
             echo "| Function | Version | Uploaded |"
             echo "|---|---|---|"
             jq -r '.[] | "| \(.function) | `\(.version)` | \(.deployed) |"' <<< "${results}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # terraform-infra (production, from main): plan again under the lock, and
+  # apply. The merge is the approval: main takes a change only by pull
+  # request, whose plan the test stages made. Planned again here rather than
+  # applying that plan, since a plan file never leaves its job (it holds
+  # sensitive values in the clear); if anything changed since, this plan
+  # shows it. Destroys and replacements are refused unless the pull request
+  # this commit came from is labelled allow-destroy. Then each further root
+  # is applied, on every run, after the first or in its place when it had
+  # nothing to apply: infra's rulesets/ reads .github's pipeline.yaml, which
+  # changes without a change here. One apply at a time against the one
+  # state, never cancelled. The credentials are secrets of the `production`
+  # environment this job runs in, so no other job can read them.
+  terraform:
+    needs: plan
+    if: needs.plan.outputs.route == 'terraform'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: production
+    concurrency:
+      group: terraform-apply-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # the apply role, which trusts the production environment
+      pull-requests: read # the allow-destroy label on the merged pull request
+    outputs:
+      deployed-version: ${{ steps.result.outputs.deployed-version }}
+      deployed: ${{ steps.result.outputs.deployed }}
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the configuration
+        if: inputs.terraform-prepare-commands != ''
+        env:
+          COMMANDS: ${{ inputs.terraform-prepare-commands }}
+        run: bash -euo pipefail -c "${COMMANDS}"
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: The apply role
+        if: inputs.aws-apply-role-arn != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ inputs.aws-apply-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Is there a GitHub App to apply with
+        id: app
+        env:
+          HAS_APP: ${{ secrets.TERRAFORM_APPLY_APP_CLIENT_ID != '' }}
+        run: echo "present=${HAS_APP}" >> "$GITHUB_OUTPUT"
+
+      # The GitHub provider changes every repository's and the
+      # organisation's settings (an organisation ruleset is shown only to a
+      # token that could change it), so the token is the whole
+      # installation's, and the App's own permissions are its limit.
+      - name: GitHub token (write)
+        id: github-token
+        if: steps.app.outputs.present == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0 # zizmor: ignore[github-app]
+        with:
+          client-id: ${{ secrets.TERRAFORM_APPLY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TERRAFORM_APPLY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }} # zizmor: ignore[github-app]
+
+      - name: Apply
+        id: apply
+        env:
+          TF_DIR: ${{ inputs.terraform-dir || '.' }}
+          ROOTS: ${{ inputs.terraform-roots }}
+          APPLY_ENV: ${{ secrets.TERRAFORM_APPLY_ENV }}
+          APP_TOKEN: ${{ steps.github-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          FOLLOWUP: ${{ inputs.terraform-apply-followup-commands }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            [ -n "${line//[[:space:]]/}" ] || continue
+            name="${line%%=*}"
+            if [[ "${line}" != *=* ]] || ! [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+              echo "::error::TERRAFORM_APPLY_ENV: a line is not NAME=value."
+              exit 1
+            fi
+            echo "::add-mask::${line#*=}"
+            export "${line?}"
+          done <<< "${APPLY_ENV}"
+          unset APPLY_ENV
+          if [ -n "${APP_TOKEN}" ]; then export GITHUB_TOKEN="${APP_TOKEN}"; fi
+          unset APP_TOKEN
+          labels=""
+          labels_read=false
+          allow_destroy() {
+            if [ "${labels_read}" = false ]; then
+              labels="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '.[0].labels[].name' | tr '\n' ' ')"
+              labels_read=true
+            fi
+            [[ " ${labels} " == *" allow-destroy "* ]]
+          }
+          changed=false
+          # apply <dir> <guard>: plan under the lock, guard, apply.
+          apply() {
+            local dir="$1" guard="$2" code destroys
+            echo "::group::${dir}"
+            terraform -chdir="${dir}" init
+            set +e
+            terraform -chdir="${dir}" plan -no-color -detailed-exitcode -out tfplan
+            code=$?
+            set -e
+            if [ "${code}" -eq 1 ]; then echo "::endgroup::"; return 1; fi
+            if [ "${code}" -eq 0 ]; then
+              echo "${dir}: no changes."
+              printf -- '- `%s`: no changes\n' "${dir}" >> "${RUNNER_TEMP}/apply-notes.md"
+              rm -f "${dir}/tfplan"
+              echo "::endgroup::"
+              return 0
+            fi
+            if [ "${guard}" = true ]; then
+              destroys="$(terraform -chdir="${dir}" show -json tfplan \
+                | jq -r '.resource_changes[]? | select(.change.actions | index("delete")) | "\(.change.actions | join("/"))  \(.address)"')"
+              if [ -n "${destroys}" ]; then
+                if ! allow_destroy; then
+                  echo "::error::Refusing to apply unlabelled destroys or replacements in ${dir}:"
+                  echo "${destroys}"
+                  echo "::endgroup::"
+                  return 1
+                fi
+                echo "::warning::Applying destroys or replacements in ${dir}, allowed by allow-destroy:"
+                echo "${destroys}"
+              fi
+            fi
+            terraform -chdir="${dir}" apply -no-color tfplan
+            changed=true
+            printf -- '- `%s`: applied\n' "${dir}" >> "${RUNNER_TEMP}/apply-notes.md"
+            if [ "${dir}" = "${TF_DIR}" ] && [ -n "${FOLLOWUP}" ]; then
+              terraform -chdir="${dir}" show -json tfplan > "${RUNNER_TEMP}/plan.json"
+              terraform -chdir="${dir}" show -json > "${RUNNER_TEMP}/state.json"
+              if ! TF_PLAN_JSON="${RUNNER_TEMP}/plan.json" TF_STATE_JSON="${RUNNER_TEMP}/state.json" bash -euo pipefail -c "${FOLLOWUP}"; then
+                echo "::warning::The follow-up commands after ${dir}'s apply failed; the apply itself stands."
+              fi
+            fi
+            rm -f "${dir}/tfplan"
+            echo "::endgroup::"
+          }
+          apply "${TF_DIR}" true
+          # A further root is replaced only when its resources' names
+          # change, so it applies without the destroy guard.
+          for root in ${ROOTS}; do
+            apply "${root}" false
+          done
+          echo "changed=${changed}" >> "$GITHUB_OUTPUT"
+
+      - name: Result
+        id: result
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          CHANGED: ${{ steps.apply.outputs.changed }}
+        run: |
+          set -euo pipefail
+          version=""
+          [ "${STATUS}" = success ] && version="${GITHUB_SHA}"
+          echo "deployed-version=${version}" >> "$GITHUB_OUTPUT"
+          echo "deployed=${CHANGED:-false}" >> "$GITHUB_OUTPUT"
+          {
+            printf '### deploy: %s (terraform-infra, production)\n\n' "${STATUS}"
+            [ -f "${RUNNER_TEMP}/apply-notes.md" ] && cat "${RUNNER_TEMP}/apply-notes.md"
+            true
           } >> "$GITHUB_STEP_SUMMARY"

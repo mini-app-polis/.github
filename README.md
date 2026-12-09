@@ -143,8 +143,9 @@ separate workflows.
 | Unit tests | `unit` | every event | — | `build` |
 | Integration tests | `integration` | every event | — | `build` |
 | Contract tests | `contract` | every event | — | `build` |
+| Terraform plan | `plan` | every event | — | `build` |
 | Security | `security` | every event | — | `build` |
-| Test gate | `test` | every event | `lint`, `unit`, `integration`, `contract`, `security` | `build` |
+| Test gate | `test` | every event | `lint`, `unit`, `integration`, `contract`, `plan`, `security` | `build` |
 | Build | `build` | every event | `test` | everything after it |
 | Pre-release evaluation | `evaluate-pre` | push to `main` | `build` | `release` |
 | Release | `release` | push to `main` | `build`, `evaluate-pre` | `deploy` on `main` |
@@ -182,7 +183,8 @@ decides on the evaluation it asked for (see Evaluation stages).
 | Stage | Inputs | Outputs and artifacts | Safe to re-run because |
 |---|---|---|---|
 | `lint`, `unit`, `integration`, `contract` | the commit; the profile's commands; for `integration`, the Postgres service container the caller names; for `contract`, the contract suite the caller names, at the release its lock holds, and the development API | what ran and its result in the job summary, or why the stage had nothing to run | `lint`, `unit` and `integration` change nothing outside the run; `contract` writes only fixed rows the development API upserts, so a second run converges on the first |
-| `test` | the results of `lint`, `unit`, `integration`, `contract` and `security` | a table of them in the job summary | it only reads them |
+| `plan` | the commit; `terraform-infra`'s root, its read-only role and tokens | the plan in the job summary, never as a file | it takes no lock and changes nothing |
+| `test` | the results of `lint`, `unit`, `integration`, `contract`, `plan` and `security` | a table of them in the job summary | it only reads them |
 | `security` | the commit; the profile's language and package manager | findings in the job summary | it changes nothing outside the run |
 | `build` | the commit; the profile's build | `artifact-name`, `artifact-digest`; the artifact (wheel, Lambda zip, container image or site bundle) and its SBOM, kept with the run | an artifact for this commit already in the run is reused, not rebuilt: it is checked against its seal and reported with the same digest |
 | `evaluate-pre` | `repo`, `sha`, `phase: pre-release` | `result` (`pass`, `blocked`, `timeout`, `unsupported` or `not-requested`); the evaluation's ids, `message-id` (the request) and `run-id` (the run its findings are filed under); the findings in the job summary | it only asks for an evaluation and reads it: a re-run asks again and decides on the newest evaluation of (repo, sha, phase) that started after its own request. The API does not yet answer a repeated request with the evaluation it already has, so a re-run costs a second evaluation, filed under its own run |
@@ -219,7 +221,7 @@ the repository's inputs override their defaults.
 | `astro-site` | Node with npm or pnpm, typecheck, build | the API contract suites the site consumes; end-to-end tests where it has them | site bundle | Cloudflare Pages, uploaded from the pipeline | the site answers, and the upload Pages serves is the release's version and artifact |
 | `npm-library` | Node with npm or pnpm, typecheck, lint, tests | contract suites where it ships them | npm package | published to the registry by `release` | the published version resolves |
 | `catalog` | the repository's own commands, with uv and the fleet's Python | its own contract suite, by `contract-suite: repository` | none: its catalog is compiled from the release tag | published by the repository's own job after the pipeline | that job's publish (`verify` skips and says so) |
-| `terraform-infra` | Terraform fmt and validate, the repository's consistency checks | the task contract suite | the reviewed plan, made where credentials are (`build` skips and says so) | `terraform apply` of that plan | a fresh plan shows no changes (not yet: `verify` skips and says so) |
+| `terraform-infra` | Terraform fmt and validate, the repository's consistency checks, and a read-only `plan` stage | the task contract suite, by `contract-suite: repository` | none: the plan is made where the credentials are, in `plan` and again in `deploy` (`build` skips and says so) | `terraform apply` from `main`, in production, then each further root (see Terraform) | a fresh plan shows no changes (not yet: `verify` skips and says so) |
 | `shared-workflows` | workflow static analysis, the pipeline's fixture repositories | — | — | the release moves the major tag | the fixtures passed before the release (`verify` skips and says so) |
 
 `catalog` is ecosystem-standards: data (the standards catalog) and the
@@ -279,6 +281,7 @@ into the tooling each stage runs, and fails on a profile it does not know.
 | `unit` | pytest, leaving out the `integration-tests` directory | the `unit-script` script; skipped when `package.json` has none | skipped | skipped |
 | `integration` | pytest on the `integration-tests` directory, with the Postgres service container when one is named, then `integration-commands` when set; skipped when the directory does not exist | the `integration-script` script; skipped when `package.json` has none | skipped | skipped |
 | `contract` | the named contract suite against the development API; skipped when none is named | the same | the same | the same |
+| `plan` | skipped | skipped | a read-only `terraform plan` of `terraform-dir` against the real providers, with the destroy guard (see Terraform) | skipped |
 | `security` | `security.yml`, Python with uv | `security.yml`, TypeScript | `security.yml`, Python with pip, which finds no dependencies and says so; the secret scan and static analysis still run | the same as `terraform-infra` |
 
 A skipped stage still runs: it writes why in its job summary and as a
@@ -304,6 +307,9 @@ result to its own.
 | `postgres-database` | `pipeline_test` | The container's database. It must end in `_test` |
 | `terraform-dir` | empty | A Python repository's Terraform directory, checked in `lint`; for `terraform-infra`, the directory to check (empty: the repository) |
 | `terraform-version` | `1.16.2` | Match what applies it from the workstation, so fmt agrees |
+| `terraform-roots` | empty | `terraform-infra`: further roots validated in `lint` and applied after `terraform-dir` (see Terraform) |
+| `terraform-prepare-commands` | empty | `terraform-infra`: shell commands run before `init` in `plan` (and in the apply) |
+| `aws-plan-role-arn`, `aws-region` | empty | `terraform-infra`: the read-only role `plan` assumes. Empty: no AWS credentials |
 | `node-version` | `22` | Node profiles: the Node release line |
 | `unit-script` | `test` | Node profiles: the script `unit` runs |
 | `integration-script` | `test:integration` | Node profiles: the script `integration` runs |
@@ -562,7 +568,7 @@ thing that changes what runs.
 | `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle, with the Pages Functions the build compiled into it |
 | `python-library` | none: skipped and says why | the library's own `publish` job puts the artifact on PyPI after the pipeline (see Publishing a Python library) |
 | `npm-library` | none: skipped and says why | `release` publishes it |
-| `terraform-infra` | none yet: skipped and says why | its deploy is the apply of the reviewed plan, which needs the state backend and credentials; the repository's own Terraform workflow applies until the plan is a pipeline artifact |
+| `terraform-infra` | Terraform state, from `main` only | plan again under the lock, refuse destroys the merged pull request did not allow, apply, then apply each of `terraform-roots`; development has nothing to apply and skips (see Terraform) |
 | `shared-workflows` | none: skipped and says why | the release moves the major tag |
 | `catalog` | none: skipped and says why | the repository's own job publishes the catalog after the pipeline |
 | `python-service` without `lambda-handler` | none yet: skipped and says why | a Railway worker would deploy an image, and this profile's artifact holds none |
@@ -752,6 +758,63 @@ none is widened into one for all.
 The spec is read by the `lambda-functions` action, which
 `scripts/test-lambda-functions.sh` proves. A single function keeps the
 single-function inputs, unchanged.
+
+#### Terraform
+
+`terraform-infra` (infra) cuts no release: `main` is what is applied. Its
+run is the same graph, with these differences.
+
+- **`plan`**, a test stage, on every event: `terraform-prepare-commands`
+  (files the configuration reads that are not committed), then `init` and
+  `plan -lock=false -detailed-exitcode` of `terraform-dir`, with the
+  read-only role `aws-plan-role-arn`, a token of the read App
+  (`TERRAFORM_PLAN_APP_CLIENT_ID`, `TERRAFORM_PLAN_APP_PRIVATE_KEY`) as the
+  GitHub provider's `GITHUB_TOKEN`, and the read-only provider tokens in
+  `TERRAFORM_PLAN_ENV`, one `NAME=value` a line. The plan is the job
+  summary; the plan file never leaves the job, since a saved plan holds
+  sensitive values in the clear. A plan that destroys or replaces anything
+  fails unless the pull request (on a push, the one the commit came from)
+  is labelled `allow-destroy`. `test` needs it, so it gates a merge.
+- **`lint`** runs fmt and validate of `terraform-dir` and of each of
+  `terraform-roots`, then the repository's `lint-commands` (infra's
+  consistency checks against the repositories whose constants it copies).
+- **`evaluate-pre` and `release`** skip: there is no release to gate.
+- **`deploy`**, on a push to `main`, in the `production` environment: plan
+  again under the lock and apply with `aws-apply-role-arn` and the write
+  App (`TERRAFORM_APPLY_APP_*`) and `TERRAFORM_APPLY_ENV`, all three
+  secrets of the `production` environment, which the apply job alone runs
+  in. The destroy guard is applied again to the plan actually applied,
+  against the merged pull request's labels. Then
+  `terraform-apply-followup-commands` (infra files a board task for each
+  new alert subscription), whose failure only warns. Then each of
+  `terraform-roots` is planned and applied, on every run, after the root or
+  in its place when the root had nothing to apply: infra's `rulesets/`
+  reads `pipeline.yaml` from this repository's `main`, which changes with
+  no change in infra. One apply at a time, never cancelled. A push to
+  `dev` deploys nothing and says so: there is one state, and every commit
+  is planned.
+- **`verify`** skips and says so, and **`evaluate-post`** asks for the
+  repository's evaluation of the commit on `main` once it is applied (or
+  had nothing to apply) and verified.
+
+**Moving infra onto the pipeline.** infra applies the `pipeline-main`
+ruleset that would hold its own `main`, so the order keeps it able to
+apply at every step:
+
+1. Release this repository with the profile, and give infra its secrets by
+   these names: `TERRAFORM_PLAN_*` as repository secrets,
+   `TERRAFORM_APPLY_*` as `production` environment secrets.
+2. Move infra's `ci.yml` onto the pipeline with `infra` still out of
+   `on_pipeline`, so the ruleset does not yet hold it. Its first run on
+   `main` must plan, apply the root, apply `rulesets/` and evaluate. Its
+   old `terraform.yml` goes in the same change.
+3. Only then add infra to `on_pipeline` here. The next infra run on `main`
+   applies `rulesets/`, which puts infra under `pipeline-main`.
+4. If that ever leaves infra unable to merge (a required workflow that
+   cannot pass), take it back out of `on_pipeline` here, which this
+   repository's own release can do, and re-run infra's last `main` run:
+   its `rulesets/` apply releases it. The promote App remains the ruleset's
+   bypass for a release commit.
 
 ### Verify stage
 
@@ -1255,7 +1318,9 @@ reports holds a pull request open for good.
   evaluation that never finishes; `evaluate-post` must ask for a release
   wired from release outputs, and skip without asking when nothing was
   published. `evaluate decision check` runs
-  `scripts/test-evaluate-decision.sh`. Every stage in the stage graph now
+  `scripts/test-evaluate-decision.sh`. `plan` runs against the
+  `terraform-infra` fixture for real, since it declares no provider and no
+  backend: a plan of it needs no credential and changes nothing. Every stage in the stage graph now
   runs against the fixtures, so there is no `not run yet` job; a stage
   added before it can run here brings one back.
 - **No side effects.** A fixture never publishes a package, tags a fleet

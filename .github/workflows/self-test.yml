@@ -101,8 +101,13 @@ jobs:
             unit-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/unit -v
             integration-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/integration -v
     uses: ./.github/workflows/stages-test.yml
+    # id-token and pull-requests only because GitHub checks a reusable
+    # workflow's permissions before any job's `if`: the plan stage asks for
+    # them for terraform-infra's live plan, which the fixture never takes.
     permissions:
       contents: read
+      id-token: write
+      pull-requests: read
     with:
       profile: ${{ matrix.profile }}
       working-directory: fixtures/${{ matrix.profile }}
@@ -151,6 +156,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
       statuses: write
     with:
       profile: ${{ matrix.profile }}

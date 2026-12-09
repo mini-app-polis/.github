@@ -34,6 +34,11 @@
 #   push to dev         deploy to development, verify
 #   pull request        nothing after build
 #
+#   terraform-infra     cuts no release: plan (a test stage) on every
+#                       event; on a push to main, apply (deploy) in
+#                       production, verify, then evaluate-post; no
+#                       evaluate-pre and no release
+#
 # The caller grants the union of what the stages ask for: GitHub checks a
 # reusable workflow's permissions before any job's `if`, so every one of them
 # is needed on every event, though each job is granted only its own.
@@ -125,9 +130,29 @@ on:
         type: string
         default: ""
       terraform-version:
-        description: "The Terraform lint runs."
+        description: "The Terraform lint, plan and apply run."
         type: string
         default: "1.16.2"
+      terraform-roots:
+        description: "terraform-infra: further roots, whitespace-separated, validated in lint and applied after terraform-dir on every production run (infra's rulesets/)."
+        type: string
+        default: ""
+      terraform-prepare-commands:
+        description: "terraform-infra: shell commands run before init in the plan and the apply, for files the configuration reads that are not committed."
+        type: string
+        default: ""
+      terraform-apply-followup-commands:
+        description: "terraform-infra: shell commands run after a successful apply, with TF_PLAN_JSON and TF_STATE_JSON; a failure only warns."
+        type: string
+        default: ""
+      aws-plan-role-arn:
+        description: "terraform-infra: the read-only role the plan assumes. Empty: no AWS credentials."
+        type: string
+        default: ""
+      aws-apply-role-arn:
+        description: "terraform-infra: the role the apply assumes; it trusts the production environment. Empty: no AWS credentials."
+        type: string
+        default: ""
       unit-script:
         description: "Node profiles: the package.json script the unit stage runs."
         type: string
@@ -322,6 +347,8 @@ jobs:
   stages:
     permissions:
       contents: read
+      id-token: write # terraform-infra: the plan's read-only role
+      pull-requests: read # terraform-infra: the plan's allow-destroy label
     uses: $/.github/workflows/stages-test.yml
     with:
       profile: ${{ inputs.profile }}
@@ -338,6 +365,10 @@ jobs:
       postgres-database: ${{ inputs.postgres-database }}
       terraform-dir: ${{ inputs.terraform-dir }}
       terraform-version: ${{ inputs.terraform-version }}
+      terraform-roots: ${{ inputs.terraform-roots }}
+      terraform-prepare-commands: ${{ inputs.terraform-prepare-commands }}
+      aws-plan-role-arn: ${{ inputs.aws-plan-role-arn }}
+      aws-region: ${{ inputs.aws-region }}
       unit-script: ${{ inputs.unit-script }}
       integration-script: ${{ inputs.integration-script }}
       contract-suite: ${{ inputs.contract-suite }}
@@ -348,6 +379,9 @@ jobs:
       sbom: ${{ inputs.sbom }}
     secrets:
       CONTRACT_SUITE_API_KEY: ${{ secrets.CONTRACT_SUITE_API_KEY }}
+      TERRAFORM_PLAN_ENV: ${{ secrets.TERRAFORM_PLAN_ENV }}
+      TERRAFORM_PLAN_APP_CLIENT_ID: ${{ secrets.TERRAFORM_PLAN_APP_CLIENT_ID }}
+      TERRAFORM_PLAN_APP_PRIVATE_KEY: ${{ secrets.TERRAFORM_PLAN_APP_PRIVATE_KEY }}
 
   build:
     needs: stages
@@ -374,9 +408,11 @@ jobs:
       lambda-trigger: ${{ inputs.lambda-trigger }}
       lambda-strip: ${{ inputs.lambda-strip }}
 
+  # terraform-infra cuts no release, so nothing waits on a pre-release
+  # evaluation: it is evaluated once main is applied.
   evaluate-pre:
     needs: build
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra'
     permissions: {}
     uses: $/.github/workflows/stages-evaluate.yml
     with:
@@ -387,7 +423,7 @@ jobs:
 
   release:
     needs: [build, evaluate-pre]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra'
     permissions:
       contents: write
       issues: write
@@ -403,17 +439,20 @@ jobs:
       app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
 
   # Development on a push to dev, with the build's version; production on
-  # main when release published, with the release's.
+  # main when release published, with the release's. terraform-infra, which
+  # cuts no release, applies on every push to main.
   deploy:
     needs: [build, release]
     if: >-
       always() && needs.build.result == 'success' &&
       ((github.ref == 'refs/heads/dev' && github.event_name == 'push') ||
-       (github.ref == 'refs/heads/main' && needs.release.outputs.published == 'true'))
+       (github.ref == 'refs/heads/main' && needs.release.outputs.published == 'true') ||
+       (github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile == 'terraform-infra'))
     permissions:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read # terraform-infra: the allow-destroy label
     uses: $/.github/workflows/stages-deploy.yml
     with:
       profile: ${{ inputs.profile }}
@@ -441,7 +480,19 @@ jobs:
       pages-production-branch: ${{ inputs.pages-production-branch }}
       pages-development-branch: ${{ inputs.pages-development-branch }}
       node-version: ${{ inputs.node-version }}
+      terraform-dir: ${{ inputs.terraform-dir }}
+      terraform-version: ${{ inputs.terraform-version }}
+      terraform-roots: ${{ inputs.terraform-roots }}
+      terraform-prepare-commands: ${{ inputs.terraform-prepare-commands }}
+      terraform-apply-followup-commands: ${{ inputs.terraform-apply-followup-commands }}
+      aws-apply-role-arn: ${{ inputs.aws-apply-role-arn }}
+    # The TERRAFORM_APPLY_* secrets are the production environment's: the
+    # apply job runs in that environment, which supplies its own secrets of
+    # these names in place of the repository-level ones passed here.
     secrets:
+      TERRAFORM_APPLY_ENV: ${{ secrets.TERRAFORM_APPLY_ENV }}
+      TERRAFORM_APPLY_APP_CLIENT_ID: ${{ secrets.TERRAFORM_APPLY_APP_CLIENT_ID }}
+      TERRAFORM_APPLY_APP_PRIVATE_KEY: ${{ secrets.TERRAFORM_APPLY_APP_PRIVATE_KEY }}
       railway-token: ${{ github.ref == 'refs/heads/main' && secrets.RAILWAY_TOKEN || (github.ref != 'refs/heads/main' && secrets.RAILWAY_TOKEN_DEVELOPMENT) || '' }}
       cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
 
@@ -483,17 +534,22 @@ jobs:
       discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
 
   evaluate-post:
-    needs: [release, verify]
+    needs: [release, deploy, verify]
     # Skipped with its reason when nothing was published; otherwise only
-    # after verify passed.
-    if: always() && needs.release.result == 'success' && (needs.release.outputs.published != 'true' || needs.verify.result == 'success')
+    # after verify passed. terraform-infra: once main is applied (or had
+    # nothing to apply) and verified, as the commit on main.
+    if: >-
+      always() &&
+      ((needs.release.result == 'success' && (needs.release.outputs.published != 'true' || needs.verify.result == 'success')) ||
+       (inputs.profile == 'terraform-infra' && github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+        needs.deploy.result == 'success' && needs.verify.result == 'success'))
     permissions: {}
     uses: $/.github/workflows/stages-evaluate.yml
     with:
       phase: post-release
-      published: ${{ needs.release.outputs.published }}
+      published: ${{ inputs.profile == 'terraform-infra' && 'true' || needs.release.outputs.published }}
       version: ${{ needs.release.outputs.version }}
-      tag: ${{ needs.release.outputs.tag }}
-      sha: ${{ needs.release.outputs.sha }}
+      tag: ${{ inputs.profile == 'terraform-infra' && github.ref_name || needs.release.outputs.tag }}
+      sha: ${{ inputs.profile == 'terraform-infra' && github.sha || needs.release.outputs.sha }}
     secrets:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}

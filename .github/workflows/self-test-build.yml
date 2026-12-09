@@ -209,6 +209,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: development
@@ -226,6 +227,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: development
@@ -243,6 +245,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: production
@@ -260,6 +263,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: production
