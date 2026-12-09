@@ -236,8 +236,10 @@ jobs:
         with:
           persist-credentials: false
           # A catalog's lint may read its tags (which kind of release a
-          # change needs), so it has the whole history.
-          fetch-depth: ${{ needs.profile.outputs.family == 'commands' && 0 || 1 }}
+          # change needs), so it has the whole history. The depths are
+          # strings: a bare 0 is falsy in an expression, and `&& 0 || 1`
+          # would always give 1.
+          fetch-depth: ${{ needs.profile.outputs.family == 'commands' && '0' || '1' }}
 
       - name: Decide what runs
         id: plan
