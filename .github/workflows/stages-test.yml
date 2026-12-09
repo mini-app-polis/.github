@@ -95,9 +95,17 @@ on:
         type: string
         default: "test:integration"
       contract-suite:
-        description: "The contract suite to run: common-python-utils (the fleet's shared suite), or empty for none."
+        description: "The contract suite to run: common-python-utils (the fleet's shared suite), repository (the repository's own suite, run by contract-commands), or empty for none."
         type: string
         default: ""
+      contract-commands:
+        description: "contract-suite repository: the shell commands that run the repository's own contract suite, from the checkout, with uv and the fleet's Python, CONTRACT_API_URL set to contract-api-url and the key in contract-key-env."
+        type: string
+        default: ""
+      contract-key-env:
+        description: "contract-suite repository: the environment variable the repository's suite reads the CONTRACT_SUITE_API_KEY secret from. Empty: the suite takes no key."
+        type: string
+        default: "CONTRACT_SUITE_API_KEY"
       contract-suite-version:
         description: "The common-python-utils release whose suite runs. Empty: the version the repository's uv.lock holds."
         type: string
@@ -112,7 +120,7 @@ on:
         default: true
     secrets:
       CONTRACT_SUITE_API_KEY:
-        description: "The development API's contract-suite key (dev_...). Needed only when contract-suite is set."
+        description: "The development API's key the contract suite writes with (dev_...). Needed when contract-suite is set, unless a repository's own suite takes none (contract-key-env empty)."
         required: false
 
 permissions:
@@ -597,7 +605,11 @@ jobs:
   # The fleet's shared contract suite (contract/ in common-python-utils)
   # against the development API: every endpoint in the catalog, called
   # through the typed client the repository uses, so a response the API
-  # changes fails here before the repository meets it (TEST-016).
+  # changes fails here before the repository meets it (TEST-016). Or, with
+  # contract-suite: repository, the repository's own suite against the same
+  # API, run by its contract-commands from the checkout: common-python-utils'
+  # contract/ itself, ecosystem-standards' catalog publish, infra's task
+  # endpoints.
   #
   # The suite is taken from the common-python-utils sdist on PyPI, which
   # ships contract/ and the suite's own uv.lock: by default the release the
@@ -633,6 +645,8 @@ jobs:
           SUITE: ${{ inputs.contract-suite }}
           SUITE_VERSION: ${{ inputs.contract-suite-version }}
           API_URL: ${{ inputs.contract-api-url }}
+          COMMANDS: ${{ inputs.contract-commands }}
+          KEY_ENV: ${{ inputs.contract-key-env }}
           HAS_KEY: ${{ secrets.CONTRACT_SUITE_API_KEY != '' }}
         run: |
           set -euo pipefail
@@ -643,15 +657,28 @@ jobs:
               printf '### contract: skipped (%s)\n\n%s\n' "${PROFILE}" "${why}" >> "$GITHUB_STEP_SUMMARY"
               echo "run=false" >> "$GITHUB_OUTPUT"
               exit 0 ;;
-            common-python-utils) ;;
+            common-python-utils) needs_key=true ;;
+            repository)
+              if [ -z "${COMMANDS//[[:space:]]/}" ]; then
+                echo "::error::contract-suite repository runs the repository's own suite: pass the commands that run it as contract-commands."
+                exit 1
+              fi
+              needs_key=false
+              if [ -n "${KEY_ENV}" ]; then
+                if ! [[ "${KEY_ENV}" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then
+                  echo "::error::contract-key-env '${KEY_ENV}' is not an environment variable's name."
+                  exit 1
+                fi
+                needs_key=true
+              fi ;;
             *)
-              echo "::error::Unknown contract suite '${SUITE}'. The one suite the stage runs is common-python-utils."
+              echo "::error::Unknown contract suite '${SUITE}'. The stage runs common-python-utils (the fleet's shared suite) or repository (the repository's own)."
               exit 1 ;;
           esac
 
           # A gate that cannot run must not pass.
-          if [ "${HAS_KEY}" != "true" ]; then
-            echo "::error::The contract suite needs the CONTRACT_SUITE_API_KEY secret (the development contract-suite key); none was passed."
+          if [ "${needs_key}" = true ] && [ "${HAS_KEY}" != "true" ]; then
+            echo "::error::The contract suite needs the CONTRACT_SUITE_API_KEY secret (the development API's key it writes with); none was passed."
             exit 1
           fi
 
@@ -674,6 +701,13 @@ jobs:
           # so a production host added later is refused without a change here.
           if (host == "kaianolevine.com" or host.endswith(".kaianolevine.com")) and host != "dev-api.kaianolevine.com":
               sys.exit(f"::error::Refusing {host}: the contract suite writes data and runs only against the development API.")
+
+          if os.environ["SUITE"] == "repository":
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write("run=true\n")
+              with open(os.path.join(os.environ["RUNNER_TEMP"], "stage-notes.md"), "a") as notes:
+                  notes.write(f"- The repository's own contract suite, against {host}\n")
+              sys.exit(0)
 
           package = "miniapppolis-common-utils"
           version = os.environ.get("SUITE_VERSION", "").strip()
@@ -723,7 +757,7 @@ jobs:
         uses: $/.github/actions/setup-uv
 
       - name: Fetch the suite
-        if: steps.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true' && inputs.contract-suite == 'common-python-utils'
         env:
           URL: ${{ steps.plan.outputs.url }}
           SHA256: ${{ steps.plan.outputs.sha256 }}
@@ -737,7 +771,7 @@ jobs:
           test -d "${suite}/contract" || { echo "::error::The sdist has no contract/ directory."; exit 1; }
 
       - name: Run the contract suite
-        if: steps.plan.outputs.run == 'true'
+        if: steps.plan.outputs.run == 'true' && inputs.contract-suite == 'common-python-utils'
         working-directory: ${{ runner.temp }}/contract-suite
         env:
           CONTRACT_API_URL: ${{ inputs.contract-api-url }}
@@ -746,6 +780,26 @@ jobs:
           set -euo pipefail
           uv sync --locked
           uv run pytest contract --no-cov -p no:cacheprovider -rA
+
+      # The repository's own suite, from the checkout. The key reaches it
+      # under the name the suite reads, and nothing else is exported.
+      - name: Run the repository's own contract suite
+        if: steps.plan.outputs.run == 'true' && inputs.contract-suite == 'repository'
+        env:
+          CONTRACT_API_URL: ${{ inputs.contract-api-url }}
+          COMMANDS: ${{ inputs.contract-commands }}
+          KEY_ENV: ${{ inputs.contract-key-env }}
+          KEY: ${{ secrets.CONTRACT_SUITE_API_KEY }}
+          PYTHON_VERSION: ${{ inputs.python-version }}
+        run: |
+          set -euo pipefail
+          fence='```'
+          printf -- '- the suite (contract-commands):\n\n%s\n%s\n%s\n' "${fence}" "${COMMANDS}" "${fence}" >> "${RUNNER_TEMP}/stage-notes.md"
+          uv python install "${PYTHON_VERSION}"
+          export UV_PYTHON="${PYTHON_VERSION}"
+          if [ -n "${KEY_ENV}" ]; then export "${KEY_ENV}=${KEY}"; fi
+          unset KEY
+          bash -euo pipefail -c "${COMMANDS}"
 
       - name: Report
         if: always() && steps.plan.outputs.run == 'true'

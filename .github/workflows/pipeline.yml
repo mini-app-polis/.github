@@ -46,7 +46,10 @@
 #                                   bypass
 #   CI_VALIDATOR_API_KEY            evaluate-pre and evaluate-post
 #   DISCORD_WEBHOOK_URL_ERRORS      verify's alarm
-#   CONTRACT_SUITE_API_KEY          contract, when contract-suite is set
+#   CONTRACT_SUITE_API_KEY          contract, when contract-suite is set (a
+#                                   repository whose own suite uses another
+#                                   key keeps it as a repository secret of
+#                                   this name, which wins over the org's)
 #   RAILWAY_TOKEN,                  api-service: production's and
 #   RAILWAY_TOKEN_DEVELOPMENT       development's project tokens
 #   CLOUDFLARE_PAGES_API_TOKEN      astro-site
@@ -125,9 +128,17 @@ on:
         type: string
         default: "test:integration"
       contract-suite:
-        description: "The contract suite to run: common-python-utils, or empty for none."
+        description: "The contract suite to run: common-python-utils, repository (the repository's own, by contract-commands), or empty for none."
         type: string
         default: ""
+      contract-commands:
+        description: "contract-suite repository: the shell commands that run the repository's own suite from the checkout."
+        type: string
+        default: ""
+      contract-key-env:
+        description: "contract-suite repository: the variable the suite reads CONTRACT_SUITE_API_KEY from. Empty: it takes no key."
+        type: string
+        default: "CONTRACT_SUITE_API_KEY"
       contract-suite-version:
         description: "The common-python-utils release whose suite runs. Empty: the one uv.lock holds."
         type: string
@@ -308,6 +319,8 @@ jobs:
       integration-script: ${{ inputs.integration-script }}
       contract-suite: ${{ inputs.contract-suite }}
       contract-suite-version: ${{ inputs.contract-suite-version }}
+      contract-commands: ${{ inputs.contract-commands }}
+      contract-key-env: ${{ inputs.contract-key-env }}
       contract-api-url: ${{ inputs.contract-api-url }}
       sbom: ${{ inputs.sbom }}
     secrets:

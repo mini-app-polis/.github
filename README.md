@@ -289,14 +289,16 @@ result to its own.
 | `node-version` | `22` | Node profiles: the Node release line |
 | `unit-script` | `test` | Node profiles: the script `unit` runs |
 | `integration-script` | `test:integration` | Node profiles: the script `integration` runs |
-| `contract-suite` | empty | `common-python-utils` for the fleet's shared contract suite; empty for none |
+| `contract-suite` | empty | `common-python-utils` for the fleet's shared contract suite; `repository` for the repository's own (below); empty for none |
+| `contract-commands` | empty | `repository`: the shell commands that run the repository's own suite, from the checkout |
+| `contract-key-env` | `CONTRACT_SUITE_API_KEY` | `repository`: the variable the suite reads the key from. Empty: the suite takes no key |
 | `contract-suite-version` | empty | The common-python-utils release whose suite runs. Empty: the one the repository's `uv.lock` holds. A repository with no such entry (a Node repository) sets it |
 | `contract-api-url` | `https://dev-api.kaianolevine.com` | The development API. A production host is refused |
 | `sbom` | `true` | Have `security` generate and retain a CycloneDX SBOM |
 
 | Secret | Meaning |
 |---|---|
-| `CONTRACT_SUITE_API_KEY` | The development API's contract-suite key (`dev_...`). Needed only when `contract-suite` is set; without it the stage fails rather than passing unrun |
+| `CONTRACT_SUITE_API_KEY` | The development API's key the suite writes with (`dev_...`). Needed when `contract-suite` is set, unless a repository's own suite takes none; without it the stage fails rather than passing unrun |
 
 #### Integration databases
 
@@ -324,6 +326,24 @@ It writes fixed rows to the development API, so it runs only with a
 development key, refuses a production host before anything is fetched (and
 the suite's own guards refuse one again), and waits in one concurrency
 group, `contract-dev-kaiano-api`, which no run cancels partway.
+
+`contract-suite: repository` runs the repository's own suite instead: the
+one common-python-utils keeps in `contract/`, the catalog publish
+ecosystem-standards tests, the task endpoints infra tests. The stage runs
+`contract-commands` from the checkout, with the fleet's uv and Python
+(`UV_PYTHON` is `python-version`), `CONTRACT_API_URL` set to the
+development API, and the `CONTRACT_SUITE_API_KEY` secret exported under the
+name the suite reads (`contract-key-env`; empty for a suite that takes no
+key). The same production-host refusal and the same concurrency group
+apply. A repository whose suite writes with a key of its own (not the
+contract-suite key) keeps it as a repository secret named
+`CONTRACT_SUITE_API_KEY`, which takes precedence over the organisation's:
+
+```yaml
+      contract-suite: repository
+      contract-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/contract -v
+      contract-key-env: ECOSYSTEM_STANDARDS_API_KEY_DEV
+```
 
 #### uv
 
@@ -1207,9 +1227,11 @@ reports holds a pull request open for good.
   repository beside it, with a `.releaserc.json` that lists no publishing
   plugin. Python fixtures carry the `Private :: Do Not Upload` classifier
   and Node fixtures are `private`, so a registry refuses them even if
-  something tried. No fixture names a contract suite, so `contract`, which
-  calls the development API, skips against every one, and a fixture needs
-  no secret and reaches no network beyond package and container registries.
+  something tried. No fixture names the shared contract suite, so `contract`
+  calls the development API against none of them; the `terraform-infra`
+  fixture names a repository suite that takes no key and whose commands
+  reach no API, so a fixture still needs no secret and reaches no network
+  beyond package and container registries.
   The build stage uploads only to the run, and the `api-service` image is
   saved to a tarball, never pushed. The deploy stage runs with
   `target: fake`: it takes the artifact by digest and makes every decision a

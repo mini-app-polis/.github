@@ -71,13 +71,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { profile: python-service, postgres-image: "" }
-          - { profile: api-service, postgres-image: "pgvector/pgvector:pg16" }
-          - { profile: python-library, postgres-image: "" }
-          - { profile: astro-site, postgres-image: "" }
-          - { profile: npm-library, postgres-image: "" }
-          - { profile: terraform-infra, postgres-image: "" }
-          - { profile: shared-workflows, postgres-image: "" }
+          - { profile: python-service, postgres-image: "", contract-suite: "", contract-commands: "" }
+          - { profile: api-service, postgres-image: "pgvector/pgvector:pg16", contract-suite: "", contract-commands: "" }
+          - { profile: python-library, postgres-image: "", contract-suite: "", contract-commands: "" }
+          - { profile: astro-site, postgres-image: "", contract-suite: "", contract-commands: "" }
+          - { profile: npm-library, postgres-image: "", contract-suite: "", contract-commands: "" }
+          # A repository's own suite that takes no key, as infra's: the
+          # commands reach no API, so the fixture still needs no secret and
+          # no network, and prove the stage ran them from the checkout with
+          # the development API named and no key exported.
+          - profile: terraform-infra
+            postgres-image: ""
+            contract-suite: repository
+            contract-commands: >-
+              test "${CONTRACT_API_URL}" = https://dev-api.kaianolevine.com &&
+              test -z "${CONTRACT_SUITE_API_KEY:-}" && test -f main.tf &&
+              uv --version && echo "the repository's own contract suite ran"
+          - { profile: shared-workflows, postgres-image: "", contract-suite: "", contract-commands: "" }
     uses: ./.github/workflows/stages-test.yml
     permissions:
       contents: read
@@ -85,6 +95,9 @@ jobs:
       profile: ${{ matrix.profile }}
       working-directory: fixtures/${{ matrix.profile }}
       postgres-image: ${{ matrix.postgres-image }}
+      contract-suite: ${{ matrix.contract-suite }}
+      contract-commands: ${{ matrix.contract-commands }}
+      contract-key-env: ""
       postgres-database: fixture_test
       sbom: false
 
