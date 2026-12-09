@@ -1,3 +1,10 @@
+## [3.48.1](https://github.com/mini-app-polis/.github/compare/v3.48.0...v3.48.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **pipeline:** stop a stalled apt mirror holding the system-packages install ([67c6b28](https://github.com/mini-app-polis/.github/commit/67c6b28b739a839e4023d5981ae78bd94268fab2))
+
 # [3.48.0](https://github.com/mini-app-polis/.github/compare/v3.47.0...v3.48.0) (2026-12-09)
 
 
