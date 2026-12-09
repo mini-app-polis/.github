@@ -3,7 +3,10 @@
 # that version (README, "Deploy stage").
 #
 #   python-service   the Lambda zip, through lambda-deploy.yml; nothing in
-#                    development when there is no development function
+#                    development when there is no development function.
+#                    With lambda-functions, the one zip to each function,
+#                    one lambda-deploy.yml job per function, each with its
+#                    own role, re-runnable on its own
 #   api-service      the commit, uploaded to the Railway service, which builds
 #                    it from the Dockerfile; the artifact's image goes to GHCR
 #                    as the record of what the service runs
@@ -108,6 +111,10 @@ on:
         description: "python-service: module.function, as infra/worker.tf's `handler`. Empty: the service has no Lambda, and nothing is deployed."
         type: string
         default: ""
+      lambda-functions:
+        description: "python-service: several Lambda functions from one zip, a JSON array (README, \"Several Lambda functions\"). Each is deployed with its own role and name for this environment. Instead of lambda-handler, aws-role-arn and lambda-function-name."
+        type: string
+        default: ""
       lambda-architecture:
         description: "python-service: x86_64 | arm64, as infra/worker.tf's `architectures`."
         type: string
@@ -178,10 +185,10 @@ on:
     outputs:
       deployed-version:
         description: "The version the target runs after this stage, deployed now or already there; empty when the profile deploys nothing."
-        value: ${{ jobs.deploy.outputs.deployed-version || jobs.lambda.outputs.deployed-version }}
+        value: ${{ jobs.deploy.outputs.deployed-version || jobs.lambda.outputs.deployed-version || jobs.lambdas-result.outputs.deployed-version }}
       deployed:
         description: "\"true\" when this run changed the target, \"false\" when it skipped or the profile deploys nothing."
-        value: ${{ jobs.deploy.outputs.deployed || jobs.lambda.outputs.deployed }}
+        value: ${{ jobs.deploy.outputs.deployed || jobs.lambda.outputs.deployed || jobs.lambdas-result.outputs.deployed }}
 
 permissions:
   contents: read
@@ -203,7 +210,21 @@ jobs:
       reason: ${{ steps.kind.outputs.reason }}
       route: ${{ steps.kind.outputs.route }}
       github-environment: ${{ steps.kind.outputs.github-environment }}
+      functions: ${{ steps.functions.outputs.functions }}
     steps:
+      # Several functions: which of them this environment has, each with its
+      # name and role. Fails here, before anything is fetched, on a spec that
+      # names no function or role.
+      - name: The functions to deploy to
+        id: functions
+        if: inputs.profile == 'python-service' && inputs.lambda-functions != ''
+        uses: $/.github/actions/lambda-functions
+        with:
+          spec: ${{ inputs.lambda-functions }}
+          lambda-handler: ${{ inputs.lambda-handler }}
+          lambda-trigger: ${{ inputs.lambda-trigger }}
+          environment: ${{ inputs.environment }}
+
       - name: Decide the target
         id: kind
         env:
@@ -211,6 +232,8 @@ jobs:
           ENVIRONMENT: ${{ inputs.environment }}
           TARGET: ${{ inputs.target }}
           HANDLER: ${{ inputs.lambda-handler }}
+          SPEC: ${{ inputs.lambda-functions }}
+          FUNCTION_COUNT: ${{ steps.functions.outputs.count }}
           ARTIFACT_NAME: ${{ inputs.artifact-name }}
           ARTIFACT_DIGEST: ${{ inputs.artifact-digest }}
           ROLE: ${{ inputs.aws-role-arn }}
@@ -224,7 +247,13 @@ jobs:
           reason=""
           case "${PROFILE}" in
             python-service)
-              if [ -z "${HANDLER}" ]; then
+              if [ -n "${SPEC}" ]; then
+                if [ "${TARGET}" = live ] && [ "${FUNCTION_COUNT}" = 0 ]; then
+                  kind=none
+                  reason="No function in lambda-functions has a function-name-development: there is nothing to deploy to development. Production deploys from main."
+                else kind=lambda
+                fi
+              elif [ -z "${HANDLER}" ]; then
                 kind=none
                 reason="No lambda-handler: this python-service has no Lambda, and its artifact holds no image for a Railway service, so the stage has nothing it can deploy."
               elif [ "${TARGET}" = live ] && [ "${ENVIRONMENT}" = development ] && [ -z "${FUNCTION}" ]; then
@@ -259,7 +288,13 @@ jobs:
             if [ "${TARGET}" = live ]; then
               missing=""
               case "${kind}" in
-                lambda) [ -n "${ROLE}" ] && [ -n "${REGION}" ] && [ -n "${FUNCTION}" ] || missing="aws-role-arn, aws-region and lambda-function-name" ;;
+                lambda)
+                  if [ -n "${SPEC}" ]; then
+                    # Each function's name and role were checked above.
+                    [ -n "${REGION}" ] || missing="aws-region"
+                  else
+                    [ -n "${ROLE}" ] && [ -n "${REGION}" ] && [ -n "${FUNCTION}" ] || missing="aws-role-arn, aws-region and lambda-function-name"
+                  fi ;;
                 railway) [ -n "${RAILWAY_SERVICE}" ] || missing="railway-service" ;;
                 pages) [ -n "${PAGES_PROJECT}" ] && [ -n "${CF_ACCOUNT}" ] || missing="pages-project and cloudflare-account-id" ;;
               esac
@@ -273,7 +308,9 @@ jobs:
           # The Lambda deploy is its own reusable workflow; everything else,
           # the stand-in and the skips included, is the deploy job.
           route=deploy
-          if [ "${kind}" = lambda ] && [ "${TARGET}" = live ]; then route=lambda; fi
+          if [ "${kind}" = lambda ] && [ "${TARGET}" = live ]; then
+            if [ -n "${SPEC}" ]; then route=lambdas; else route=lambda; fi
+          fi
           # Only a live production deploy waits on the production
           # environment; a skip, or the stand-in, has nothing to protect.
           github_environment=""
@@ -820,3 +857,89 @@ jobs:
       version: ${{ inputs.version }}
       environment: ${{ needs.plan.outputs.github-environment }}
       skip-if-deployed: true
+
+  # Several AWS Lambda functions (python-service with lambda-functions): the
+  # one zip to each function this environment has, one job per function,
+  # each with that function's own deploy role, each reading the function's
+  # code checksum first and skipping when it already runs the zip. A failed
+  # function is re-run on its own ("Re-run failed jobs"); the others, which
+  # already run the zip, are not deployed twice.
+  lambdas:
+    needs: plan
+    if: needs.plan.outputs.route == 'lambdas'
+    name: lambda (${{ matrix.function.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        function: ${{ fromJSON(needs.plan.outputs.functions) }}
+    permissions:
+      id-token: write
+      contents: read
+    uses: $/.github/workflows/lambda-deploy.yml
+    with:
+      artifact-name: ${{ inputs.artifact-name }}
+      artifact-digest: ${{ inputs.artifact-digest }}
+      handler: ${{ matrix.function.handler }}
+      architecture: ${{ inputs.lambda-architecture }}
+      trigger: ${{ matrix.function.trigger }}
+      python-version: ${{ inputs.python-version }}
+      strip: ${{ inputs.lambda-strip }}
+      role-arn: ${{ matrix.function.role }}
+      region: ${{ inputs.aws-region }}
+      function-name: ${{ matrix.function.name }}
+      version: ${{ inputs.version }}
+      environment: ${{ needs.plan.outputs.github-environment }}
+      skip-if-deployed: true
+      result-name: lambda-deployed-${{ inputs.environment }}-${{ matrix.function.name }}
+
+  # The stage's result over every function: deployed when any of them took
+  # the zip, and the version when every one of them runs it.
+  lambdas-result:
+    needs: [plan, lambdas]
+    if: always() && needs.plan.outputs.route == 'lambdas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      deployed-version: ${{ steps.result.outputs.deployed-version }}
+      deployed: ${{ steps.result.outputs.deployed }}
+    steps:
+      - name: Take each function's result
+        if: needs.lambdas.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lambda-deployed-${{ inputs.environment }}-*
+          path: ${{ runner.temp }}/lambda-results
+
+      - name: Every function's result
+        id: result
+        env:
+          LAMBDAS: ${{ needs.lambdas.result }}
+          FUNCTIONS: ${{ needs.plan.outputs.functions }}
+          VERSION: ${{ inputs.version }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DIR: ${{ runner.temp }}/lambda-results
+        run: |
+          set -euo pipefail
+          if [ "${LAMBDAS}" != success ]; then
+            echo "deployed-version=" >> "$GITHUB_OUTPUT"
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            echo "::error title=deploy failed (${ENVIRONMENT})::Not every function was deployed (${LAMBDAS}); re-run the failed function's job."
+            exit 1
+          fi
+          results="$(find "${DIR}" -name result.json -exec cat {} + | jq -s -c '.')"
+          wanted="$(jq -c '[.[].name] | sort' <<< "${FUNCTIONS}")"
+          got="$(jq -c --arg v "${VERSION}" '[.[] | select(.version == $v) | .function] | sort' <<< "${results}")"
+          if [ "${got}" != "${wanted}" ]; then
+            echo "::error::The functions report ${got} at ${VERSION}; this environment has ${wanted}."
+            exit 1
+          fi
+          deployed="$(jq -r 'any(.[]; .deployed) | tostring' <<< "${results}")"
+          echo "deployed-version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "deployed=${deployed}" >> "$GITHUB_OUTPUT"
+          {
+            printf '### deploy: %s functions to %s\n\n' "$(jq length <<< "${results}")" "${ENVIRONMENT}"
+            echo "| Function | Version | Uploaded |"
+            echo "|---|---|---|"
+            jq -r '.[] | "| \(.function) | `\(.version)` | \(.deployed) |"' <<< "${results}"
+          } >> "$GITHUB_STEP_SUMMARY"

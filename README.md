@@ -373,7 +373,7 @@ thing that was built and tested.
 | Profile | Artifact (directory in it) |
 |---|---|
 | `python-library` | `uv build`: the wheel and sdist (`dist/`) |
-| `python-service` | the wheel and sdist (`dist/`), and with `lambda-handler` set, the Lambda zip and `target.json`, what it was built for (`lambda/`) |
+| `python-service` | the wheel and sdist (`dist/`), and with `lambda-handler` set, the Lambda zip and `target.json`, what it was built for (`lambda/`). With `lambda-functions`, the one zip serves every function's handler, each probed, and `target.json` lists them (see Several Lambda functions) |
 | `api-service` | the container image from the `Dockerfile`, built with the build argument `SOURCE_COMMIT`, the commit, for a Dockerfile that declares `ARG SOURCE_COMMIT` to report (an image deploy has no platform variable naming it), and saved as a docker-archive tarball with its image ID (`image/`). It is never pushed; a deploy pushes what it takes |
 | `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`), with the site's Pages Functions compiled into it when it has a `functions/` directory (see Pages Functions, below) |
 | `npm-library` | `npm pack` (or `pnpm pack`), after the `build` script where there is one (`package/`) |
@@ -468,6 +468,7 @@ SEC-005 asks, with the retention `security.yml` gives its own SBOM.
 | `site-build-env` | empty | `astro-site`: the build script's environment, one `NAME=value` a line (below) |
 | `dockerfile` | `Dockerfile` | `api-service`: the image's Dockerfile |
 | `lambda-handler` | empty | `python-service`: `module.function`, as `handler` in `infra/worker.tf`. Empty, no Lambda zip |
+| `lambda-functions` | empty | `python-service`: several functions from one package, instead of `lambda-handler` (see Several Lambda functions). The build reads only their handlers and triggers |
 | `lambda-architecture` | `x86_64` | `python-service`: as `architectures` in `infra/worker.tf` |
 | `lambda-trigger` | `sqs` | `python-service`: `sqs` or `schedule`, what invokes the function |
 | `lambda-strip` | empty | `python-service`: top-level paths left out of the zip |
@@ -515,6 +516,7 @@ thing that changes what runs.
 | Profile | Target | How |
 |---|---|---|
 | `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy). In development with no `lambda-function-name`, none: there is no development function, and the stage skips and says so |
+| `python-service` with `lambda-functions` | AWS Lambda, several functions | `lambda-deploy.yml` once for each function the environment has, each with its own role (see Several Lambda functions) |
 | `api-service` | Railway | the artifact's image pushed to GHCR as the deploy record, and the run's commit uploaded to the Railway service, which builds it from the same Dockerfile |
 | `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle, with the Pages Functions the build compiled into it |
 | `python-library` | none: skipped and says why | the library's own `publish` job puts the artifact on PyPI after the pipeline (see Publishing a Python library) |
@@ -591,6 +593,7 @@ domains. The upload carries the commit and the message above.
 | `target` | `live` | `fake` is the self-test's stand-in: it records in the run and deploys nowhere. Consumers leave it |
 | `timeout-minutes` | `30` | How long the deploy job may run |
 | `lambda-handler`, `lambda-architecture`, `lambda-trigger`, `python-version`, `lambda-strip` | as `stages-build.yml` | `python-service`: what the zip was built for; `lambda-deploy.yml` refuses an artifact built for anything else |
+| `lambda-functions` | empty | `python-service`: several functions, each deployed with the name and role it has in this environment (see Several Lambda functions) |
 | `aws-role-arn`, `aws-region`, `lambda-function-name` | empty | `python-service`: the function for this environment, from the cog's `terraform output` |
 | `railway-service` | empty | `api-service`: the service's name in the project the token is scoped to |
 | `image-repository` | `ghcr.io/<owner>/<repo>` | `api-service`: where the image is pushed and the service pulls from; on `ghcr.io` |
@@ -645,6 +648,55 @@ skip check reads the target's own record of the artifact (its image, its zip,
 its upload) rather than the service's version endpoint, and why `verify`
 reads that record too (see Verify stage).
 
+#### Several Lambda functions
+
+A repository that ships several Lambda functions from one package and one
+release (deejay-cog's worker, fingerprint, library and intake) names them
+in `lambda-functions` instead of `lambda-handler`, `lambda-function-name`
+and `aws-role-arn`: a JSON array, one object a function.
+
+```yaml
+      lambda-architecture: x86_64
+      aws-region: ${{ vars.AWS_REGION }}
+      lambda-functions: >-
+        [{"handler": "deejay_cog.worker.lambda_handler",
+          "function-name": "${{ vars.AWS_FUNCTION_NAME }}", "role-arn": "${{ vars.AWS_DEPLOY_ROLE_ARN }}"},
+         {"handler": "deejay_cog.intake_worker.lambda_handler", "trigger": "schedule",
+          "function-name": "${{ vars.AWS_INTAKE_FUNCTION_NAME }}", "role-arn": "${{ vars.AWS_INTAKE_DEPLOY_ROLE_ARN }}"}]
+```
+
+| Key | Meaning |
+|---|---|
+| `handler` | `module.function`, as the function's `handler` in infra. Required |
+| `trigger` | `sqs` or `schedule`, what the function's probe is (see Shared Lambda deploy). Empty: `lambda-trigger` |
+| `function-name`, `role-arn` | production's function and its CI deploy role |
+| `function-name-development` | development's function. Empty or absent: none, and development skips this function |
+| `role-arn-development` | development's deploy role. Empty or absent: `role-arn` |
+
+What the functions share stays shared: `lambda-architecture`, `python-version`,
+`lambda-strip` and `aws-region`. Each function keeps its own deploy role;
+none is widened into one for all.
+
+- **Build.** One zip serves every function, since they are one package.
+  Each handler must be at the zip's root and answer its probe in Lambda's
+  own image, as a single handler does; the import walk runs once for the
+  package. `target.json` lists every handler with its trigger, and a
+  deploy of any one of them takes the zip.
+- **Deploy.** `lambda-deploy.yml` runs once for each function the
+  environment has, as a matrix (`deploy / lambda (<function>)`), each with
+  that function's role, each reading its code checksum first and skipping
+  when it already runs the zip. A failed function is re-run on its own;
+  the others are not deployed twice. `lambdas-result` reports `deployed`
+  when any function took the zip.
+- **Verify.** Each function is asked in a job of its own until it runs
+  the zip, and the verify job records the release as verified only when
+  every one of them does; a function left behind fails the stage and raises
+  the alarm, naming the functions.
+
+The spec is read by the `lambda-functions` action, which
+`scripts/test-lambda-functions.sh` proves. A single function keeps the
+single-function inputs, unchanged.
+
 ### Verify stage
 
 `stages-verify.yml` is the `verify` stage: after `deploy`, it asks the
@@ -662,7 +714,7 @@ release to the exact artifact, and then asks the running target itself:
 | Target | Verified when | What it rules out |
 |---|---|---|
 | Railway (`api-service`) | the GHCR deploy record `<environment>-deployed` holds the image pushed for this version (the deploy stage moves it only after Railway reports that deployment healthy), and then, at `url`, `/health` answers `{"status": "ok"}` and `/version` reports one of: the release, the build's version, or what the build declares (the build's version without its `+g` part) | a record left on another image; a service down or unhealthy at its public address; an older build still answering (in production, the previous deploy reports the previous release) |
-| Lambda (`python-service`) | `get-function-configuration` reports the function `Active`, its `LastUpdateStatus` `Successful`, and its `CodeSha256` that of the artifact's zip | an update still in progress or failed; any other code |
+| Lambda (`python-service`) | `get-function-configuration` reports the function `Active`, its `LastUpdateStatus` `Successful`, and its `CodeSha256` that of the artifact's zip. With `lambda-functions`, every function the environment has, each asked in a job of its own with its own role; the stage's record is verified only when all of them are | an update still in progress or failed; any other code; one function left behind |
 | Cloudflare Pages (`astro-site`) | the site at `url` answers, and the deployment Pages serves in the environment carries `pipeline-deploy version=<this version> artifact=<this digest>` | a site that does not answer; a Git build or another upload being served |
 | npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
 | PyPI (`python-library`) | nothing: the stage skips and says why. The library's `publish` job runs after the pipeline and waits until PyPI serves the release before it passes | |
@@ -1127,7 +1179,10 @@ reports holds a pull request open for good.
   stand-in Discord and record the release as not verified. `verify decision
   check` runs `scripts/test-verify-decision.sh`. `pypi publish check` runs
   `scripts/test-pypi-publish.sh`. `pages functions check` runs
-  `scripts/test-pages-functions.sh`, and `static site check` builds
+  `scripts/test-pages-functions.sh`, `lambda functions check` runs
+  `scripts/test-lambda-functions.sh`, `several functions check` builds
+  `fixtures/python-service-multi` with two functions and requires one zip
+  serving both, and `static site check` builds
   `fixtures/astro-site-static`, an astro-site with no Functions, and
   requires its artifact to be the built site alone. `release version check`
   runs `scripts/test-release-version.sh`. The `fixture` job runs the release stage twice on one commit,
@@ -1904,6 +1959,7 @@ sweep) `needs: deploy`.
 | `version` | empty | The version being deployed, for the summary and the deploy decision |
 | `environment` | empty | The GitHub Environment the job runs in; the deploy stage passes `production` for a production deploy |
 | `skip-if-deployed` | `false` | Read the function's CodeSha256 first and skip when it is already this zip. The deploy stage sets it |
+| `result-name` | empty | Also keep `{function, deployed, version}` in the run as an artifact of this name: the deploy stage reads each function's when it deploys several (see Several Lambda functions) |
 
 Its outputs are `deployed-version` and `deployed`, as the deploy stage's.
 

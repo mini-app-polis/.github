@@ -169,6 +169,10 @@ on:
         description: "python-service: module.function, as infra's `handler`. Empty: no Lambda."
         type: string
         default: ""
+      lambda-functions:
+        description: "python-service: several Lambda functions shipped from one package and one release, a JSON array, one object a function: handler, trigger, function-name, role-arn, function-name-development, role-arn-development (README, \"Several Lambda functions\"). Instead of lambda-handler, lambda-function-name and aws-role-arn."
+        type: string
+        default: ""
       lambda-architecture:
         description: "python-service: x86_64 | arm64, as infra's `architectures`."
         type: string
@@ -329,6 +333,7 @@ jobs:
       site-build-env: ${{ github.ref == 'refs/heads/main' && inputs.site-build-env || (github.ref != 'refs/heads/main' && inputs.site-build-env-development) || '' }}
       dockerfile: ${{ inputs.dockerfile }}
       lambda-handler: ${{ inputs.lambda-handler }}
+      lambda-functions: ${{ inputs.lambda-functions }}
       lambda-architecture: ${{ inputs.lambda-architecture }}
       lambda-trigger: ${{ inputs.lambda-trigger }}
       lambda-strip: ${{ inputs.lambda-strip }}
@@ -381,6 +386,7 @@ jobs:
       artifact-name: ${{ needs.build.outputs.artifact-name }}
       artifact-digest: ${{ needs.build.outputs.artifact-digest }}
       lambda-handler: ${{ inputs.lambda-handler }}
+      lambda-functions: ${{ inputs.lambda-functions }}
       lambda-architecture: ${{ inputs.lambda-architecture }}
       lambda-trigger: ${{ inputs.lambda-trigger }}
       python-version: ${{ inputs.python-version }}
@@ -418,6 +424,8 @@ jobs:
       artifact-name: ${{ needs.build.outputs.artifact-name }}
       artifact-digest: ${{ needs.build.outputs.artifact-digest }}
       lambda-handler: ${{ inputs.lambda-handler }}
+      lambda-functions: ${{ inputs.lambda-functions }}
+      lambda-trigger: ${{ inputs.lambda-trigger }}
       aws-role-arn: ${{ github.ref == 'refs/heads/main' && inputs.aws-role-arn || (github.ref != 'refs/heads/main' && (inputs.aws-role-arn-development || inputs.aws-role-arn)) || '' }}
       aws-region: ${{ inputs.aws-region }}
       lambda-function-name: ${{ github.ref == 'refs/heads/main' && inputs.lambda-function-name || (github.ref != 'refs/heads/main' && inputs.lambda-function-name-development) || '' }}

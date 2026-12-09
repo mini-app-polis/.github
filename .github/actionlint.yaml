@@ -29,7 +29,7 @@ paths:
   .github/workflows/stages-build.yml:
     ignore:
       # The same `$/` form as stages-test.yml, for the build stage's actions.
-      - 'specifying action "\$/\.github/actions/(artifact-digest|lambda-zip|pages-functions|release-version|setup-uv|wrangler)" in invalid format because ref is missing'
+      - 'specifying action "\$/\.github/actions/(artifact-digest|lambda-functions|lambda-zip|pages-functions|release-version|setup-uv|wrangler)" in invalid format because ref is missing'
   .github/workflows/lambda-deploy.yml:
     ignore:
       # The same `$/` form, so a caller pinned to a tag builds or takes the
@@ -39,13 +39,13 @@ paths:
     ignore:
       # The same `$/` form as stages-test.yml, for the deploy stage's actions
       # and for the Lambda deploy it delegates to.
-      - 'specifying action "\$/\.github/actions/(deploy-decision|fetch-artifact|railway-cli|release-version|wrangler)" in invalid format because ref is missing'
+      - 'specifying action "\$/\.github/actions/(deploy-decision|fetch-artifact|lambda-functions|railway-cli|release-version|wrangler)" in invalid format because ref is missing'
       - 'reusable workflow call "\$/\.github/workflows/lambda-deploy\.yml" at "uses" is not following the format'
   .github/workflows/stages-verify.yml:
     ignore:
       # The same `$/` form as stages-test.yml, for the verify stage's
       # actions.
-      - 'specifying action "\$/\.github/actions/(fetch-artifact|verify-decision)" in invalid format because ref is missing'
+      - 'specifying action "\$/\.github/actions/(fetch-artifact|lambda-functions|verify-decision)" in invalid format because ref is missing'
   .github/workflows/stages-evaluate.yml:
     ignore:
       # The same `$/` form as stages-test.yml, for the evaluation stages'

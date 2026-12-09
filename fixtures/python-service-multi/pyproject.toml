@@ -1,0 +1,39 @@
+# A fixture for a python-service that ships several Lambda functions from
+# one package and one zip (lambda-functions): the scheduled handler of the
+# python-service fixture, and a queue consumer beside it. It is never
+# packaged, published or deployed; the classifier below makes PyPI refuse an
+# upload outright. Its version differs from the python-service fixture's so
+# its build has a name of its own in the self-test's run.
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+
+[project]
+name = "fixture-python-service"
+version = "0.0.1"
+description = "Pipeline fixture for a python-service that ships several Lambda functions from one package."
+requires-python = ">=3.12"
+classifiers = ["Private :: Do Not Upload"]
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.5",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+mypy_path = "src"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

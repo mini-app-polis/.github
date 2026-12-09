@@ -24,7 +24,9 @@
 #
 # The zip is written as worker.zip in output-dir, with target.json beside
 # it recording the handler, architecture, Python and trigger it was built
-# and probed for.
+# and probed for. A repository that ships several functions from one
+# package passes the others as extra-handlers: one zip serves them all,
+# every handler is found and probed, and target.json lists each.
 #
 # Usage, as a step after a checkout of the cog:
 #
@@ -47,6 +49,9 @@ inputs:
   trigger:
     description: "sqs | schedule: what invokes the function. sqs gets guard 3's malformed-record probe; schedule gets the import check only."
     default: "sqs"
+  extra-handlers:
+    description: "The zip's other functions, for a repository that ships several from one package: one \"<handler> <trigger>\" a line. Each must be at the zip root and answers guard 3's probe as `handler` does, and target.json lists them all. Empty: the zip serves `handler` alone."
+    default: ""
   python-version:
     description: "The Lambda runtime's Python, as in `runtime = \"python<version>\"`."
     default: "3.14"
@@ -82,6 +87,7 @@ runs:
         ARCH: ${{ inputs.architecture }}
         PY: ${{ inputs.python-version }}
         TRIGGER: ${{ inputs.trigger }}
+        EXTRA_HANDLERS: ${{ inputs.extra-handlers }}
       run: '"${GITHUB_ACTION_PATH}/lambda-zip.sh" resolve'
 
     # The pinned uv, read from pipeline.yaml by the setup-uv action's script.
@@ -107,6 +113,7 @@ runs:
         WHEEL_ARCH: ${{ steps.target.outputs.wheel-arch }}
         MANYLINUX: ${{ steps.target.outputs.manylinux }}
         MODULE_PATH: ${{ steps.target.outputs.module-path }}
+        EXTRA_HANDLERS: ${{ inputs.extra-handlers }}
       run: |
         set -euo pipefail
         uv python install "${PY}"
@@ -137,6 +144,7 @@ runs:
         MODULE: ${{ steps.target.outputs.module }}
         FUNC: ${{ steps.target.outputs.func }}
         TRIGGER: ${{ inputs.trigger }}
+        EXTRA_HANDLERS: ${{ inputs.extra-handlers }}
       run: '"${GITHUB_ACTION_PATH}/lambda-zip.sh" probe'
 
     - name: Package
@@ -149,6 +157,7 @@ runs:
         ARCH: ${{ inputs.architecture }}
         PY: ${{ inputs.python-version }}
         TRIGGER: ${{ inputs.trigger }}
+        EXTRA_HANDLERS: ${{ inputs.extra-handlers }}
       run: |
         set -euo pipefail
         OUT="${OUT_DIR:-${RUNNER_TEMP}/lambda-zip/out}" "${GITHUB_ACTION_PATH}/lambda-zip.sh" package

@@ -243,6 +243,77 @@ jobs:
           echo "${listing}"
           echo "A site with no functions/ is bundled as the built site alone."
 
+  # Several Lambda functions from one package (lambda-functions): how the
+  # spec is read for the build and for each environment, case by case.
+  lambda-functions:
+    name: lambda functions check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every handlers and resolve case reads as it should
+        run: bash scripts/test-lambda-functions.sh
+
+  # A python-service with several functions builds one zip that serves them
+  # all: every handler found at the zip root and probed in Lambda's image
+  # (the scheduled one by import, the queue consumer by its malformed-record
+  # probe), and target.json listing each, so a deploy of any one of them
+  # takes the zip. Its fixture declares another version from
+  # python-service's, so its artifact has a name of its own in the run. The
+  # names and roles are stand-ins: the build reads only the handlers.
+  build-several-functions:
+    name: build (python-service, several functions)
+    uses: ./.github/workflows/stages-build.yml
+    permissions:
+      contents: read
+    with:
+      profile: python-service
+      working-directory: fixtures/python-service-multi
+      lambda-functions: >-
+        [{"handler": "fixture_python_service.handler.lambda_handler", "trigger": "schedule",
+          "function-name": "fixture-scheduled", "role-arn": "arn:aws:iam::000000000000:role/fixture-scheduled"},
+         {"handler": "fixture_python_service.queue.lambda_handler", "trigger": "sqs",
+          "function-name": "fixture-queue", "role-arn": "arn:aws:iam::000000000000:role/fixture-queue"}]
+
+  several-functions:
+    name: several functions check
+    needs: build-several-functions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the artifact by digest
+        id: artifact
+        uses: ./.github/actions/fetch-artifact
+        with:
+          name: ${{ needs.build-several-functions.outputs.artifact-name }}
+          digest: ${{ needs.build-several-functions.outputs.artifact-digest }}
+      - name: One zip serves every function
+        env:
+          DIR: ${{ steps.artifact.outputs.path }}
+        run: |
+          set -euo pipefail
+          target="${DIR}/lambda/target.json"
+          cat "${target}"
+          jq -e '.functions == [
+              {"handler": "fixture_python_service.handler.lambda_handler", "trigger": "schedule"},
+              {"handler": "fixture_python_service.queue.lambda_handler", "trigger": "sqs"}]
+            and .handler == "fixture_python_service.handler.lambda_handler" and .trigger == "schedule"' "${target}" > /dev/null \
+            || { echo "::error::target.json does not list both functions, the first as the zip's handler."; exit 1; }
+          listing="$(unzip -Z1 "${DIR}/lambda/worker.zip")"
+          for f in fixture_python_service/handler.py fixture_python_service/queue.py; do
+            grep -qx "${f}" <<< "${listing}" || { echo "::error::The zip has no ${f}."; exit 1; }
+          done
+          echo "One zip, two functions: both handlers at its root, and target.json lists each."
+
   # The pypi-publish action's decisions, case by case, against a stand-in
   # PyPI: what is published, what PyPI already has of it, and whether PyPI
   # would accept a publish from the job. The publish itself needs PyPI.
@@ -515,7 +586,7 @@ jobs:
   gate:
     name: gate
     if: always()
-    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture]
+    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

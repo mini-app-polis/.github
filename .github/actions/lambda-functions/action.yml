@@ -1,0 +1,74 @@
+# Reads a python-service's `lambda-functions` input, its several Lambda
+# functions (README, "Several Lambda functions"). The work is
+# lambda-functions.sh beside this file, which
+# scripts/test-lambda-functions.sh proves case by case; the build, deploy
+# and verify stages run it through this action so the spec is read one way
+# wherever it is read.
+#
+# Usage:
+#
+#   - uses: $/.github/actions/lambda-functions
+#     id: functions
+#     with:
+#       spec: ${{ inputs.lambda-functions }}
+#       lambda-handler: ${{ inputs.lambda-handler }}
+#       lambda-trigger: ${{ inputs.lambda-trigger }}
+#       environment: production   # for `functions`; empty for `handlers` only
+#   # steps.functions.outputs.handlers: "<handler> <trigger>" lines
+#   # steps.functions.outputs.functions: [{handler, trigger, name, role}, ...]
+
+name: lambda-functions
+description: Read a python-service's several Lambda functions, for the build and for one environment.
+
+inputs:
+  spec:
+    description: "The lambda-functions input: a JSON array, one object a function."
+    required: true
+  lambda-handler:
+    description: "The single-function lambda-handler input, which must then be empty."
+    default: ""
+  lambda-trigger:
+    description: "The lambda-trigger input: the trigger of a function that names none."
+    default: "sqs"
+  environment:
+    description: "development or production: resolve the functions to deploy to there. Empty: the handlers only."
+    default: ""
+
+outputs:
+  handlers:
+    description: "Every handler the zip serves, one \"<handler> <trigger>\" a line."
+    value: ${{ steps.read.outputs.handlers }}
+  functions:
+    description: "The environment's functions, as one line of JSON: [{handler, trigger, name, role}, ...]. Empty without an environment."
+    value: ${{ steps.read.outputs.functions }}
+  count:
+    description: "How many functions the environment has."
+    value: ${{ steps.read.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - id: read
+      shell: bash
+      env:
+        SPEC: ${{ inputs.spec }}
+        HANDLER: ${{ inputs.lambda-handler }}
+        DEFAULT_TRIGGER: ${{ inputs.lambda-trigger }}
+        ENVIRONMENT: ${{ inputs.environment }}
+      run: |
+        set -euo pipefail
+        tool="${GITHUB_ACTION_PATH}/lambda-functions.sh"
+        handlers="$("${tool}" handlers)"
+        {
+          echo "handlers<<HANDLERS_EOF"
+          echo "${handlers}"
+          echo "HANDLERS_EOF"
+        } >> "$GITHUB_OUTPUT"
+        echo "The zip serves:"
+        sed 's/^/  /' <<< "${handlers}"
+        if [ -n "${ENVIRONMENT}" ]; then
+          functions="$("${tool}" resolve "${ENVIRONMENT}")"
+          echo "functions=${functions}" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq 'length' <<< "${functions}")" >> "$GITHUB_OUTPUT"
+          echo "${ENVIRONMENT}: $(jq -r 'if length == 0 then "no function" else map("\(.name) (\(.handler))") | join(", ") end' <<< "${functions}")"
+        fi

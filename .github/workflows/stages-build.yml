@@ -82,6 +82,10 @@ on:
         description: "python-service: module.path.function, as infra/worker.tf's `handler`. Set, the artifact also holds the Lambda zip; empty, a service with no Lambda (a Railway worker) gets its wheel and sdist only."
         type: string
         default: ""
+      lambda-functions:
+        description: "python-service: several Lambda functions from one package, a JSON array (README, \"Several Lambda functions\"). The zip serves every handler, and each is probed. Instead of lambda-handler."
+        type: string
+        default: ""
       lambda-architecture:
         description: "python-service: x86_64 | arm64, as `architectures` in infra/worker.tf."
         type: string
@@ -190,6 +194,7 @@ jobs:
         env:
           PROFILE: ${{ inputs.profile }}
           HANDLER: ${{ inputs.lambda-handler }}
+          FUNCTIONS: ${{ inputs.lambda-functions }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           RELEASE_VERSION: ${{ steps.release-version.outputs.version }}
         run: |
@@ -275,11 +280,14 @@ jobs:
           fi
           lambda=false
           if [ "${PROFILE}" = python-service ]; then
-            if [ -n "${HANDLER}" ]; then
+            if [ -n "${HANDLER}" ] || [ -n "${FUNCTIONS}" ]; then
               lambda=true
             else
-              echo "::notice title=build (${PROFILE})::No lambda-handler, so no Lambda zip: the artifact is the wheel and sdist."
+              echo "::notice title=build (${PROFILE})::No lambda-handler or lambda-functions, so no Lambda zip: the artifact is the wheel and sdist."
             fi
+          elif [ -n "${FUNCTIONS}" ]; then
+            echo "::error::lambda-functions is for the python-service profile, not ${PROFILE}."
+            exit 1
           fi
 
           {
@@ -348,13 +356,45 @@ jobs:
           uv build --out-dir "${ARTIFACT_DIR}/dist"
           rm -f "${ARTIFACT_DIR}/dist/.gitignore"
 
+      # Several functions from one package: one zip serves every handler,
+      # the first named as the zip's handler and the rest probed beside it.
+      - name: "Lambda: the functions the zip serves"
+        id: lambda-functions
+        if: steps.found.outputs.artifact == 'false' && steps.plan.outputs.lambda == 'true' && inputs.lambda-functions != ''
+        uses: $/.github/actions/lambda-functions
+        with:
+          spec: ${{ inputs.lambda-functions }}
+          lambda-handler: ${{ inputs.lambda-handler }}
+          lambda-trigger: ${{ inputs.lambda-trigger }}
+
+      - name: "Lambda: the zip's handlers"
+        id: handlers
+        if: steps.found.outputs.artifact == 'false' && steps.plan.outputs.lambda == 'true'
+        env:
+          HANDLER: ${{ inputs.lambda-handler }}
+          TRIGGER: ${{ inputs.lambda-trigger }}
+          HANDLERS: ${{ steps.lambda-functions.outputs.handlers }}
+        run: |
+          set -euo pipefail
+          if [ -n "${HANDLERS}" ]; then
+            read -r HANDLER TRIGGER <<< "$(sed -n 1p <<< "${HANDLERS}")"
+          fi
+          {
+            echo "handler=${HANDLER}"
+            echo "trigger=${TRIGGER}"
+            echo "extra<<EXTRA_EOF"
+            sed -n '2,$p' <<< "${HANDLERS}"
+            echo "EXTRA_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build the Lambda zip
         if: steps.found.outputs.artifact == 'false' && steps.plan.outputs.lambda == 'true'
         uses: $/.github/actions/lambda-zip
         with:
-          handler: ${{ inputs.lambda-handler }}
+          handler: ${{ steps.handlers.outputs.handler }}
+          extra-handlers: ${{ steps.handlers.outputs.extra }}
           architecture: ${{ inputs.lambda-architecture }}
-          trigger: ${{ inputs.lambda-trigger }}
+          trigger: ${{ steps.handlers.outputs.trigger }}
           python-version: ${{ inputs.python-version }}
           strip: ${{ inputs.lambda-strip }}
           working-directory: ${{ inputs.working-directory }}
