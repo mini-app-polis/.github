@@ -62,8 +62,16 @@ on:
         description: "Python profiles: appended to the integration stage's pytest."
         type: string
         default: ""
+      lint-commands:
+        description: "catalog: the shell commands the lint stage runs, from the checkout with its full history and tags, with uv and the fleet's Python. Empty: the stage is skipped and says so."
+        type: string
+        default: ""
+      unit-commands:
+        description: "catalog: the shell commands the unit stage runs, with uv and the fleet's Python. Empty: the stage is skipped and says so."
+        type: string
+        default: ""
       integration-commands:
-        description: "Python profiles: shell commands the integration stage runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in POSTGRES_CONTAINER_ID) and Node at node-version with corepack are there. For a repository's extra checks that need the database (a schema check, a black-box suite against the running app). Empty runs none."
+        description: "catalog: the shell commands the integration stage runs, beside the Postgres service container when one is named. Python profiles: shell commands the integration stage runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in POSTGRES_CONTAINER_ID) and Node at node-version with corepack are there. For a repository's extra checks that need the database (a schema check, a black-box suite against the running app). Empty runs none."
         type: string
         default: ""
       postgres-image:
@@ -165,6 +173,10 @@ jobs:
               family=node; language=typescript; pm=npm ;;
             terraform-infra)
               family=terraform; language=python; pm=pip ;;
+            # Data and the scripts that check it, versioned by package.json
+            # (ecosystem-standards): its stages are its commands.
+            catalog)
+              family=commands; language=typescript; pm=npm ;;
             shared-workflows)
               family=workflows; language=python; pm=pip ;;
             *)
@@ -193,6 +205,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A catalog's lint may read its tags (which kind of release a
+          # change needs), so it has the whole history.
+          fetch-depth: ${{ needs.profile.outputs.family == 'commands' && 0 || 1 }}
 
       - name: Decide what runs
         id: plan
@@ -200,6 +215,7 @@ jobs:
           FAMILY: ${{ needs.profile.outputs.family }}
           PROFILE: ${{ inputs.profile }}
           TF_DIR: ${{ inputs.terraform-dir }}
+          COMMANDS: ${{ inputs.lint-commands }}
         run: |
           set -euo pipefail
           skip() {
@@ -222,6 +238,10 @@ jobs:
               { echo "run=true"; echo "tf-dir=${TF_DIR:-.}"; } >> "$GITHUB_OUTPUT" ;;
             workflows)
               skip "This profile's lint is workflow static analysis (workflow-checks.yml), which reads only workflow files and runs as part of the repository's own self-test, not here." ;;
+            commands)
+              if [ -n "${COMMANDS//[[:space:]]/}" ]; then echo "run=true" >> "$GITHUB_OUTPUT"
+              else skip "No lint-commands: this repository names no checks for the stage to run."
+              fi ;;
           esac
 
       - name: Lint, format and type check (Python)
@@ -295,6 +315,23 @@ jobs:
           terraform -chdir="${TF_DIR}" validate
           printf -- '- `terraform fmt -check`, `init -backend=false` and `validate` in `%s`\n' "${TF_DIR}" >> "${RUNNER_TEMP}/stage-notes.md"
 
+      - name: Set up uv (lint, commands)
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'commands'
+        uses: $/.github/actions/setup-uv
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: The repository's lint commands
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'commands'
+        env:
+          COMMANDS: ${{ inputs.lint-commands }}
+          UV_PYTHON: ${{ inputs.python-version }}
+        run: |
+          set -euo pipefail
+          fence='```'
+          printf -- '- lint-commands:\n\n%s\n%s\n%s\n' "${fence}" "${COMMANDS}" "${fence}" >> "${RUNNER_TEMP}/stage-notes.md"
+          bash -euo pipefail -c "${COMMANDS}"
+
       - name: Report
         if: always() && steps.plan.outputs.run == 'true'
         env:
@@ -335,6 +372,7 @@ jobs:
           UNIT_ARGS: ${{ inputs.unit-pytest-args }}
           INTEGRATION_TESTS: ${{ inputs.integration-tests }}
           SCRIPT: ${{ inputs.unit-script }}
+          COMMANDS: ${{ inputs.unit-commands }}
         run: |
           set -euo pipefail
           skip() {
@@ -385,6 +423,10 @@ jobs:
               skip "Terraform has no unit tests in this profile; fmt and validate run in lint." ;;
             workflows)
               skip "This repository's workflows are tested by running them against fixture repositories (self-test.yml), not by a unit suite." ;;
+            commands)
+              if [ -n "${COMMANDS//[[:space:]]/}" ]; then echo "run=true" >> "$GITHUB_OUTPUT"
+              else skip "No unit-commands: this repository names no unit tests for the stage to run."
+              fi ;;
           esac
 
       - name: Unit tests (Python)
@@ -419,6 +461,23 @@ jobs:
           if [ "${PM}" = pnpm ]; then pnpm install --frozen-lockfile; else npm ci --no-audit --no-fund; fi
           "${PM}" run "${SCRIPT}"
           echo "- \`${PM} run ${SCRIPT}\`" >> "${RUNNER_TEMP}/stage-notes.md"
+
+      - name: Set up uv (unit, commands)
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'commands'
+        uses: $/.github/actions/setup-uv
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: The repository's unit commands
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'commands'
+        env:
+          COMMANDS: ${{ inputs.unit-commands }}
+          UV_PYTHON: ${{ inputs.python-version }}
+        run: |
+          set -euo pipefail
+          fence='```'
+          printf -- '- unit-commands:\n\n%s\n%s\n%s\n' "${fence}" "${COMMANDS}" "${fence}" >> "${RUNNER_TEMP}/stage-notes.md"
+          bash -euo pipefail -c "${COMMANDS}"
 
       - name: Report
         if: always() && steps.plan.outputs.run == 'true'
@@ -480,6 +539,7 @@ jobs:
           INTEGRATION_TESTS: ${{ inputs.integration-tests }}
           INTEGRATION_ARGS: ${{ inputs.integration-pytest-args }}
           SCRIPT: ${{ inputs.integration-script }}
+          COMMANDS: ${{ inputs.integration-commands }}
           POSTGRES_IMAGE: ${{ inputs.postgres-image }}
           POSTGRES_DATABASE: ${{ inputs.postgres-database }}
         run: |
@@ -533,6 +593,10 @@ jobs:
               skip "Terraform has no integration tests in this profile: nothing here may plan or apply against real infrastructure." ;;
             workflows)
               skip "This repository's workflows are tested by running them against fixture repositories (self-test.yml), not by an integration suite." ;;
+            commands)
+              if [ -n "${COMMANDS//[[:space:]]/}" ]; then echo "run=true" >> "$GITHUB_OUTPUT"
+              else skip "No integration-commands: this repository names no integration tests for the stage to run."
+              fi ;;
           esac
 
       - name: Integration tests (Python)
@@ -586,6 +650,23 @@ jobs:
           if [ "${PM}" = pnpm ]; then pnpm install --frozen-lockfile; else npm ci --no-audit --no-fund; fi
           "${PM}" run "${SCRIPT}"
           echo "- \`${PM} run ${SCRIPT}\`" >> "${RUNNER_TEMP}/stage-notes.md"
+
+      - name: Set up uv (integration, commands)
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'commands'
+        uses: $/.github/actions/setup-uv
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: The repository's integration commands
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'commands'
+        env:
+          COMMANDS: ${{ inputs.integration-commands }}
+          UV_PYTHON: ${{ inputs.python-version }}
+        run: |
+          set -euo pipefail
+          fence='```'
+          printf -- '- integration-commands:\n\n%s\n%s\n%s\n' "${fence}" "${COMMANDS}" "${fence}" >> "${RUNNER_TEMP}/stage-notes.md"
+          bash -euo pipefail -c "${COMMANDS}"
 
       - name: Report
         if: always() && steps.plan.outputs.run == 'true'

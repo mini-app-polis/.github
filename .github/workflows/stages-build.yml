@@ -35,7 +35,7 @@ on:
   workflow_call:
     inputs:
       profile:
-        description: "The repository's profile (README, \"Profiles\"): python-service, api-service, railway-cron, python-library, astro-site, npm-library, terraform-infra or shared-workflows."
+        description: "The repository's profile (README, \"Profiles\"): python-service, api-service, railway-cron, python-library, astro-site, npm-library, catalog, terraform-infra or shared-workflows."
         type: string
         required: true
       working-directory:
@@ -218,6 +218,8 @@ jobs:
               skip "This profile's artifact is the reviewed Terraform plan, and a plan needs the state backend and the providers' credentials, which the build stage does not hold. It is made by the deploy stage's plan, not here." ;;
             shared-workflows)
               skip "This profile has no artifact: its release moves the major tag, and callers run the workflows from that tag." ;;
+            catalog)
+              skip "This profile has no artifact: its catalog is compiled and published from the release tag by the repository's own job after the pipeline, so what is published declares the version the release cut." ;;
             *)
               echo "::error::Unknown profile '${PROFILE}'. The profiles are listed in the README, under \"Profiles\"."
               exit 1 ;;

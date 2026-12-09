@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           case "${PROFILE}" in
-            terraform-infra|shared-workflows)
+            terraform-infra|shared-workflows|catalog)
               if [ -n "${NAME}${DIGEST}${AGAIN_NAME}${AGAIN_DIGEST}" ]; then
                 echo "::error::${PROFILE} has nothing to build, but the build reported an artifact."
                 exit 1

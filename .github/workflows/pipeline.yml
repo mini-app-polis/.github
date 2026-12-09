@@ -100,8 +100,16 @@ on:
         description: "Python profiles: appended to the integration stage's pytest."
         type: string
         default: ""
+      lint-commands:
+        description: "catalog: the shell commands the lint stage runs (README, \"Profiles\")."
+        type: string
+        default: ""
+      unit-commands:
+        description: "catalog: the shell commands the unit stage runs."
+        type: string
+        default: ""
       integration-commands:
-        description: "Python profiles: shell commands the integration stage runs after its pytest, beside its Postgres service container."
+        description: "Python profiles: shell commands the integration stage runs after its pytest, beside its Postgres service container. catalog: the integration stage's commands."
         type: string
         default: ""
       postgres-image:
@@ -324,6 +332,8 @@ jobs:
       integration-tests: ${{ inputs.integration-tests }}
       integration-pytest-args: ${{ inputs.integration-pytest-args }}
       integration-commands: ${{ inputs.integration-commands }}
+      lint-commands: ${{ inputs.lint-commands }}
+      unit-commands: ${{ inputs.unit-commands }}
       postgres-image: ${{ inputs.postgres-image }}
       postgres-database: ${{ inputs.postgres-database }}
       terraform-dir: ${{ inputs.terraform-dir }}

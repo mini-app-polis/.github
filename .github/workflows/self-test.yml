@@ -89,6 +89,17 @@ jobs:
               test -z "${CONTRACT_SUITE_API_KEY:-}" && test -f main.tf &&
               uv --version && echo "the repository's own contract suite ran"
           - { profile: shared-workflows, postgres-image: "", contract-suite: "", contract-commands: "" }
+          # Its stages are its commands; the lint commands read the tags the
+          # stage fetched with the whole history.
+          - profile: catalog
+            postgres-image: ""
+            contract-suite: ""
+            contract-commands: ""
+            lint-commands: >-
+              git rev-parse --is-shallow-repository | grep -qx false &&
+              uv run --no-project --with pyyaml python scripts/check_catalog.py
+            unit-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/unit -v
+            integration-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/integration -v
     uses: ./.github/workflows/stages-test.yml
     permissions:
       contents: read
@@ -99,6 +110,9 @@ jobs:
       contract-suite: ${{ matrix.contract-suite }}
       contract-commands: ${{ matrix.contract-commands }}
       contract-key-env: ""
+      lint-commands: ${{ matrix.lint-commands || '' }}
+      unit-commands: ${{ matrix.unit-commands || '' }}
+      integration-commands: ${{ matrix.integration-commands || '' }}
       postgres-database: fixture_test
       sbom: false
 
@@ -131,6 +145,7 @@ jobs:
           - { profile: npm-library, lambda-handler: "", lambda-trigger: sqs }
           - { profile: terraform-infra, lambda-handler: "", lambda-trigger: sqs }
           - { profile: shared-workflows, lambda-handler: "", lambda-trigger: sqs }
+          - { profile: catalog, lambda-handler: "", lambda-trigger: sqs }
     uses: ./.github/workflows/self-test-build.yml
     permissions:
       contents: read
@@ -404,6 +419,7 @@ jobs:
           - { profile: npm-library, test: "" }
           - { profile: terraform-infra, test: "" }
           - { profile: shared-workflows, test: "" }
+          - { profile: catalog, test: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

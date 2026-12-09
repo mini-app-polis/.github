@@ -305,6 +305,9 @@ jobs:
             terraform-infra)
               kind=none
               reason="Its check is a fresh plan showing no changes, which needs the state backend and the providers' credentials. Until the plan is a pipeline artifact, the repository's own Terraform workflow is where that is seen." ;;
+            catalog)
+              kind=none
+              reason="A catalog is published, and its publish checked, by the repository's own job after the pipeline; nothing was deployed here to verify." ;;
             shared-workflows)
               kind=none
               reason="Nothing is deployed: the release moves the major tag, and the fixtures ran against this commit before it was released." ;;

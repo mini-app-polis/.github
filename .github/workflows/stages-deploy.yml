@@ -297,6 +297,9 @@ jobs:
             shared-workflows)
               kind=none
               reason="This profile has no deploy: its release moves the major tag, and callers run the workflows from that tag." ;;
+            catalog)
+              kind=none
+              reason="A catalog is published by the repository's own job after the pipeline, from the release tag, once release has published (README, \"Profiles\"). There is nothing for this stage to deploy." ;;
             *)
               echo "::error::Unknown profile '${PROFILE}'. The profiles are listed in the README, under \"Profiles\"."
               exit 1 ;;

@@ -218,8 +218,24 @@ the repository's inputs override their defaults.
 | `python-library` | uv, ruff, mypy, pytest | contract suites against the development API where it ships them | wheel and sdist | published to PyPI after the pipeline by the library's own `publish` job, which also tells the fleet a release is out (see Publishing a Python library) | that job waits until PyPI serves the release (`verify` skips and says so) |
 | `astro-site` | Node with npm or pnpm, typecheck, build | the API contract suites the site consumes; end-to-end tests where it has them | site bundle | Cloudflare Pages, uploaded from the pipeline | the site answers, and the upload Pages serves is the release's version and artifact |
 | `npm-library` | Node with npm or pnpm, typecheck, lint, tests | contract suites where it ships them | npm package | published to the registry by `release` | the published version resolves |
+| `catalog` | the repository's own commands, with uv and the fleet's Python | its own contract suite, by `contract-suite: repository` | none: its catalog is compiled from the release tag | published by the repository's own job after the pipeline | that job's publish (`verify` skips and says so) |
 | `terraform-infra` | Terraform fmt and validate, the repository's consistency checks | the task contract suite | the reviewed plan, made where credentials are (`build` skips and says so) | `terraform apply` of that plan | a fresh plan shows no changes (not yet: `verify` skips and says so) |
 | `shared-workflows` | workflow static analysis, the pipeline's fixture repositories | — | — | the release moves the major tag | the fixtures passed before the release (`verify` skips and says so) |
+
+`catalog` is ecosystem-standards: data (the standards catalog) and the
+Python scripts that check it, with no package of its own and its version in
+`package.json`, which `release` bumps. Its `lint`, `unit` and `integration`
+stages run the repository's `lint-commands`, `unit-commands` and
+`integration-commands`, from the checkout, with uv and the fleet's Python
+(`UV_PYTHON` is `python-version`), so a stage can say
+`uv run --no-project --with pyyaml python scripts/validate_catalog.py`; a
+stage with no commands is skipped and says so. `lint` has the whole history
+and the tags, for a check of which release a change needs. `build`,
+`deploy` and `verify` skip and say why: the catalog is compiled and
+published by a job of the repository's own after `pipeline`, on
+`published`, from the release tag (`v${{ needs.pipeline.outputs.version }}`),
+since the catalog must declare the version the release cut; the fleet
+evaluation that grades against it then needs that job.
 
 `shared-workflows` is this repository. It works like the rest of the
 fleet: changes land on `dev`, where every push runs the self-tests, and
@@ -282,7 +298,8 @@ result to its own.
 | `unit-pytest-args` | `--cov=src --cov-report=term-missing` | Python profiles: appended to the `unit` pytest |
 | `integration-tests` | `tests/integration` | Python profiles: the integration tests' directory |
 | `integration-pytest-args` | empty | Python profiles: appended to the `integration` pytest |
-| `integration-commands` | empty | Python profiles: shell commands `integration` runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in `POSTGRES_CONTAINER_ID`, for a `docker exec` of its own client tools) and Node at `node-version` with corepack. For checks that need the database, such as a schema comparison or a black-box suite against the running app. Empty runs none |
+| `lint-commands`, `unit-commands` | empty | `catalog`: the shell commands the stage runs; empty skips it |
+| `integration-commands` | empty | `catalog`: the stage's commands. Python profiles: shell commands `integration` runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in `POSTGRES_CONTAINER_ID`, for a `docker exec` of its own client tools) and Node at `node-version` with corepack. For checks that need the database, such as a schema comparison or a black-box suite against the running app. Empty runs none |
 | `postgres-image` | empty | The `integration` stage's Postgres service container, by exact tag or digest (the fleet's APIs use `pgvector/pgvector:pg16`). Empty starts none; an image with no tag, or `:latest`, fails the stage |
 | `postgres-database` | `pipeline_test` | The container's database. It must end in `_test` |
 | `terraform-dir` | empty | A Python repository's Terraform directory, checked in `lint`; for `terraform-infra`, the directory to check (empty: the repository) |
@@ -399,6 +416,7 @@ thing that was built and tested.
 | `railway-cron` | the container image, as `api-service` |
 | `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`), with the site's Pages Functions compiled into it when it has a `functions/` directory (see Pages Functions, below) |
 | `npm-library` | `npm pack` (or `pnpm pack`), after the `build` script where there is one (`package/`) |
+| `catalog` | none: skipped and says why. The catalog is compiled and published from the release tag after the pipeline |
 | `terraform-infra` | none: skipped and says why. The artifact is the reviewed plan, and a plan needs the state backend and the providers' credentials, which the build stage does not hold |
 | `shared-workflows` | none: skipped and says why. The release moves the major tag |
 
@@ -546,6 +564,7 @@ thing that changes what runs.
 | `npm-library` | none: skipped and says why | `release` publishes it |
 | `terraform-infra` | none yet: skipped and says why | its deploy is the apply of the reviewed plan, which needs the state backend and credentials; the repository's own Terraform workflow applies until the plan is a pipeline artifact |
 | `shared-workflows` | none: skipped and says why | the release moves the major tag |
+| `catalog` | none: skipped and says why | the repository's own job publishes the catalog after the pipeline |
 | `python-service` without `lambda-handler` | none yet: skipped and says why | a Railway worker would deploy an image, and this profile's artifact holds none |
 
 **Environments.** `development` deploys from `dev` and takes any version,
@@ -756,7 +775,7 @@ release to the exact artifact, and then asks the running target itself:
 | Cloudflare Pages (`astro-site`) | the site at `url` answers, and the deployment Pages serves in the environment carries `pipeline-deploy version=<this version> artifact=<this digest>` | a site that does not answer; a Git build or another upload being served |
 | npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
 | PyPI (`python-library`) | nothing: the stage skips and says why. The library's `publish` job runs after the pipeline and waits until PyPI serves the release before it passes | |
-| `terraform-infra`, `shared-workflows` | nothing: the stage skips and says why | |
+| `terraform-infra`, `shared-workflows`, `catalog` | nothing: the stage skips and says why | |
 
 In production the build declares the release, so the service check there
 accepts the release alone. `/health` is polled because it is the
@@ -1331,7 +1350,7 @@ that calls it:
     strategy:
       fail-fast: false
       matrix:
-        profile: [python-service, api-service, railway-cron, python-library, astro-site, npm-library, terraform-infra, shared-workflows]
+        profile: [python-service, api-service, railway-cron, python-library, astro-site, npm-library, catalog, terraform-infra, shared-workflows]
     uses: ./.github/workflows/pipeline.yml
     with:
       profile: ${{ matrix.profile }}
