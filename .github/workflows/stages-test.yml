@@ -476,8 +476,15 @@ jobs:
 
       # A program the tests run that the runner image lacks (README,
       # "Extension points"). Each name is checked before apt sees it.
+      #
+      # apt waits on a stalled mirror with no limit of its own, and one
+      # runner once spent 23 minutes here on an install that took 14
+      # seconds beside it. Each attempt is cut off after three minutes and
+      # tried again, up to three times. The man-db index is not rebuilt
+      # after the install: nothing here reads manual pages.
       - name: Install system packages (Python)
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python' && inputs.system-packages != ''
+        timeout-minutes: 10
         env:
           PACKAGES: ${{ inputs.system-packages }}
         run: |
@@ -489,8 +496,19 @@ jobs:
               exit 1
             fi
           done
-          sudo apt-get update -qq
-          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
+          sudo rm -f /var/lib/man-db/auto-update
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          for attempt in 1 2 3; do
+            if sudo timeout 180 apt-get "${apt_options[@]}" update -qq \
+              && sudo timeout 180 apt-get "${apt_options[@]}" install --yes --no-install-recommends "${packages[@]}"; then
+              exit 0
+            fi
+            echo "::warning::system-packages: attempt ${attempt} did not finish; trying again."
+            # An install cut off part way leaves dpkg to finish first.
+            sudo dpkg --configure -a || true
+          done
+          echo "::error::system-packages: apt did not install ${PACKAGES} in three attempts."
+          exit 1
 
       - name: Unit tests (Python)
         id: python
@@ -664,8 +682,15 @@ jobs:
 
       # A program the tests run that the runner image lacks (README,
       # "Extension points"). Each name is checked before apt sees it.
+      #
+      # apt waits on a stalled mirror with no limit of its own, and one
+      # runner once spent 23 minutes here on an install that took 14
+      # seconds beside it. Each attempt is cut off after three minutes and
+      # tried again, up to three times. The man-db index is not rebuilt
+      # after the install: nothing here reads manual pages.
       - name: Install system packages (Python)
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python' && inputs.system-packages != ''
+        timeout-minutes: 10
         env:
           PACKAGES: ${{ inputs.system-packages }}
         run: |
@@ -677,8 +702,19 @@ jobs:
               exit 1
             fi
           done
-          sudo apt-get update -qq
-          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
+          sudo rm -f /var/lib/man-db/auto-update
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          for attempt in 1 2 3; do
+            if sudo timeout 180 apt-get "${apt_options[@]}" update -qq \
+              && sudo timeout 180 apt-get "${apt_options[@]}" install --yes --no-install-recommends "${packages[@]}"; then
+              exit 0
+            fi
+            echo "::warning::system-packages: attempt ${attempt} did not finish; trying again."
+            # An install cut off part way leaves dpkg to finish first.
+            sudo dpkg --configure -a || true
+          done
+          echo "::error::system-packages: apt did not install ${PACKAGES} in three attempts."
+          exit 1
 
       - name: Integration tests (Python)
         id: python
