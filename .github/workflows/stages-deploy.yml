@@ -10,6 +10,9 @@
 #   api-service      the commit, uploaded to the Railway service, which builds
 #                    it from the Dockerfile; the artifact's image goes to GHCR
 #                    as the record of what the service runs
+#   railway-cron     the same, to each of the repository's Railway cron
+#                    services, in production only (there is no development
+#                    environment), never inside its blocked window
 #   astro-site       the site bundle, uploaded to Cloudflare Pages with the
 #                    pipeline's locked wrangler, with the Pages Functions the
 #                    build compiled into it (_worker.js) when it has any
@@ -152,9 +155,21 @@ on:
         type: string
         default: ""
       railway-deploy-minutes:
-        description: "api-service: how long to wait for Railway to report the deployment healthy."
+        description: "api-service, railway-cron: how long to wait for Railway to report each deployment healthy."
         type: number
         default: 15
+      railway-services:
+        description: "railway-cron: the Railway cron services the image runs as, whitespace-separated, in the project the production token is scoped to. Each is deployed, one after another."
+        type: string
+        default: ""
+      railway-blocked-window:
+        description: "railway-cron: `<day-of-month> <first-hour>-<last-hour>` in UTC when a deploy would interrupt scheduled work (a running drill), as railway-apply.yml's blocked-window. The deploy refuses to start inside it. Empty blocks nothing."
+        type: string
+        default: ""
+      railway-blocked-window-reason:
+        description: "railway-cron: what the blocked window protects, printed when the deploy refuses."
+        type: string
+        default: "a redeploy now would interrupt scheduled work"
       pages-project:
         description: "astro-site: the Cloudflare Pages project."
         type: string
@@ -240,6 +255,7 @@ jobs:
           REGION: ${{ inputs.aws-region }}
           FUNCTION: ${{ inputs.lambda-function-name }}
           RAILWAY_SERVICE: ${{ inputs.railway-service }}
+          RAILWAY_SERVICES: ${{ inputs.railway-services }}
           PAGES_PROJECT: ${{ inputs.pages-project }}
           CF_ACCOUNT: ${{ inputs.cloudflare-account-id }}
         run: |
@@ -262,6 +278,12 @@ jobs:
               else kind=lambda
               fi ;;
             api-service) kind=railway ;;
+            railway-cron)
+              if [ "${ENVIRONMENT}" = development ]; then
+                kind=none
+                reason="A railway-cron repository runs in production only: there is no development environment to deploy to. Production deploys from main."
+              else kind=railway
+              fi ;;
             astro-site) kind=pages ;;
             python-library)
               kind=none
@@ -295,7 +317,12 @@ jobs:
                   else
                     [ -n "${ROLE}" ] && [ -n "${REGION}" ] && [ -n "${FUNCTION}" ] || missing="aws-role-arn, aws-region and lambda-function-name"
                   fi ;;
-                railway) [ -n "${RAILWAY_SERVICE}" ] || missing="railway-service" ;;
+                railway)
+                  if [ "${PROFILE}" = railway-cron ]; then
+                    [ -n "${RAILWAY_SERVICES//[[:space:]]/}" ] || missing="railway-services"
+                  else
+                    [ -n "${RAILWAY_SERVICE}" ] || missing="railway-service"
+                  fi ;;
                 pages) [ -n "${PAGES_PROJECT}" ] && [ -n "${CF_ACCOUNT}" ] || missing="pages-project and cloudflare-account-id" ;;
               esac
               if [ -n "${missing}" ]; then
@@ -664,6 +691,28 @@ jobs:
           version: ${{ inputs.version }}
           working-directory: railway-source
 
+      # A deploy redeploys every service, which stops a run in progress: a
+      # drill would be cut off before it deletes its forks. Checked when the
+      # deploy is about to start, after any wait for the environment.
+      - name: "Railway: outside the blocked window"
+        if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true' && inputs.railway-blocked-window != ''
+        env:
+          WINDOW: ${{ inputs.railway-blocked-window }}
+          REASON: ${{ inputs.railway-blocked-window-reason }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${WINDOW}" =~ ^([0-9]{2})\ ([0-9]{2})-([0-9]{2})$ ]]; then
+            echo "::error::railway-blocked-window '${WINDOW}' is not '<DD> <HH>-<HH>'."
+            exit 1
+          fi
+          day=$((10#${BASH_REMATCH[1]})) first=$((10#${BASH_REMATCH[2]})) last=$((10#${BASH_REMATCH[3]}))
+          now_day=$((10#$(date -u +%d))) now_hour=$((10#$(date -u +%H)))
+          if [ "${now_day}" -eq "${day}" ] && [ "${now_hour}" -ge "${first}" ] && [ "${now_hour}" -le "${last}" ]; then
+            echo "::error::Inside the blocked window (${WINDOW} UTC): ${REASON}. Nothing was deployed; re-run this job after $(printf '%02d' $((last + 1))):00 UTC."
+            exit 1
+          fi
+          echo "Outside the blocked window (${WINDOW} UTC)."
+
       - name: "Railway: install the pinned CLI"
         id: railway-cli
         if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true'
@@ -683,7 +732,7 @@ jobs:
         env:
           RAILWAY_TOKEN: ${{ secrets.railway-token }}
           RAILWAY: ${{ steps.railway-cli.outputs.bin }}
-          SERVICE: ${{ inputs.railway-service }}
+          SERVICES: ${{ inputs.profile == 'railway-cron' && inputs.railway-services || inputs.railway-service }}
           WAIT_MINUTES: ${{ inputs.railway-deploy-minutes }}
         run: |
           set -euo pipefail
@@ -710,46 +759,55 @@ jobs:
           environment="$(jq -r '.data.projectToken.environmentId' <<< "${ids}")"
           services="$(gql 'query($id: String!) { project(id: $id) { services { edges { node { id name } } } } }' \
             "$(jq -cn --arg id "${project}" '{id: $id}')")"
-          service="$(jq -r --arg n "${SERVICE}" '.data.project.services.edges[].node | select(.name == $n) | .id' <<< "${services}")"
-          if [ -z "${service}" ]; then
-            echo "::error::No service named '${SERVICE}' in the project this token is scoped to."
-            exit 1
-          fi
-          gql 'mutation($i: VariableUpsertInput!) { variableUpsert(input: $i) }' \
-            "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" --arg v "${GITHUB_SHA}" \
-              '{i: {projectId: $p, environmentId: $e, serviceId: $s, name: "SOURCE_COMMIT", value: $v, skipDeploys: true}}')" > /dev/null
-          # A little before now, against the two clocks' skew.
-          started=$(( $(date +%s) - 30 ))
-          "${RAILWAY}" up --detach --service "${SERVICE}" --message "pipeline-deploy version=${VERSION} artifact=${ARTIFACT_DIGEST}"
-          deployment=""
-          for _ in $(seq 1 20); do
-            deployment="$(gql 'query($i: DeploymentListInput!) { deployments(first: 5, input: $i) { edges { node { id createdAt } } } }' \
-              "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" '{i: {projectId: $p, environmentId: $e, serviceId: $s}}')" \
-              | jq -r --argjson t "${started}" '[.data.deployments.edges[].node | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $t)] | sort_by(.createdAt) | last | .id // empty')"
-            [ -n "${deployment}" ] && break
-            sleep 3
-          done
-          if [ -z "${deployment}" ]; then
-            echo "::error::Railway took the upload but shows no deployment of ${SERVICE} created since the upload."
-            exit 1
-          fi
-          echo "Railway deployment ${deployment} of ${SERVICE}"
-          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-          while :; do
-            status="$(gql 'query($id: String!) { deployment(id: $id) { status } }' \
-              "$(jq -cn --arg id "${deployment}" '{id: $id}')" | jq -r '.data.deployment.status')"
-            echo "$(date -u +%H:%M:%S) ${status}"
-            case "${status}" in
-              SUCCESS) break ;;
-              FAILED|CRASHED|REMOVED|SKIPPED|NEEDS_APPROVAL)
-                echo "::error::Railway deployment ${deployment} ended ${status}; the record of what the service runs is unchanged, so a re-run deploys again."
-                exit 1 ;;
-            esac
-            if [ "$(date +%s)" -ge "${deadline}" ]; then
-              echo "::error::Railway deployment ${deployment} was not healthy after ${WAIT_MINUTES} minutes (last ${status})."
+          # One service after another: each is uploaded and must report
+          # healthy before the next, so a failure stops the deploy with the
+          # record unmoved, and a re-run deploys them all again.
+          deploy_service() {
+            local SERVICE="$1" service started deployment deadline status
+            service="$(jq -r --arg n "${SERVICE}" '.data.project.services.edges[].node | select(.name == $n) | .id' <<< "${services}")"
+            if [ -z "${service}" ]; then
+              echo "::error::No service named '${SERVICE}' in the project this token is scoped to."
               exit 1
             fi
-            sleep 15
+            gql 'mutation($i: VariableUpsertInput!) { variableUpsert(input: $i) }' \
+              "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" --arg v "${GITHUB_SHA}" \
+                '{i: {projectId: $p, environmentId: $e, serviceId: $s, name: "SOURCE_COMMIT", value: $v, skipDeploys: true}}')" > /dev/null
+            # A little before now, against the two clocks' skew.
+            started=$(( $(date +%s) - 30 ))
+            "${RAILWAY}" up --detach --service "${SERVICE}" --message "pipeline-deploy version=${VERSION} artifact=${ARTIFACT_DIGEST}"
+            deployment=""
+            for _ in $(seq 1 20); do
+              deployment="$(gql 'query($i: DeploymentListInput!) { deployments(first: 5, input: $i) { edges { node { id createdAt } } } }' \
+                "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" '{i: {projectId: $p, environmentId: $e, serviceId: $s}}')" \
+                | jq -r --argjson t "${started}" '[.data.deployments.edges[].node | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $t)] | sort_by(.createdAt) | last | .id // empty')"
+              [ -n "${deployment}" ] && break
+              sleep 3
+            done
+            if [ -z "${deployment}" ]; then
+              echo "::error::Railway took the upload but shows no deployment of ${SERVICE} created since the upload."
+              exit 1
+            fi
+            echo "Railway deployment ${deployment} of ${SERVICE}"
+            deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+            while :; do
+              status="$(gql 'query($id: String!) { deployment(id: $id) { status } }' \
+                "$(jq -cn --arg id "${deployment}" '{id: $id}')" | jq -r '.data.deployment.status')"
+              echo "$(date -u +%H:%M:%S) ${status}"
+              case "${status}" in
+                SUCCESS) break ;;
+                FAILED|CRASHED|REMOVED|SKIPPED|NEEDS_APPROVAL)
+                  echo "::error::Railway deployment ${deployment} ended ${status}; the record of what the service runs is unchanged, so a re-run deploys again."
+                  exit 1 ;;
+              esac
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "::error::Railway deployment ${deployment} was not healthy after ${WAIT_MINUTES} minutes (last ${status})."
+                exit 1
+              fi
+              sleep 15
+            done
+          }
+          for name in ${SERVICES}; do
+            deploy_service "${name}"
           done
 
       - name: "Railway: record what the service runs"

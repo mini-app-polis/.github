@@ -159,7 +159,7 @@ jobs:
           # their own. The Python audit with pip finds no dependencies, says
           # so and passes; the secret scan and static analysis still run.
           case "${PROFILE}" in
-            python-service|api-service|python-library)
+            python-service|api-service|railway-cron|python-library)
               family=python; language=python; pm=uv ;;
             astro-site|npm-library)
               family=node; language=typescript; pm=npm ;;

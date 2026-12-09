@@ -214,6 +214,7 @@ the repository's inputs override their defaults.
 |---|---|---|---|---|---|
 | `python-service` | uv, ruff, mypy, pytest | Postgres service container where the repository's tests need it; contract suites it consumes | wheel and sdist, with the Lambda zip when it names a handler | AWS Lambda functions, or Railway services | the function is active, its last update succeeded, and its code is the release's zip |
 | `api-service` | uv, ruff, mypy, pytest | Postgres service container; the contract suites it provides and consumes | container image | Railway | the deploy record holds the release's image, `/health` answers, and `/version` reports the release or the version its build declares |
+| `railway-cron` | uv, ruff, mypy, pytest | Postgres service container where its tests need it | container image | Railway cron services, in production only | the deploy record holds the release's image (the services answer nothing to ask) |
 | `python-library` | uv, ruff, mypy, pytest | contract suites against the development API where it ships them | wheel and sdist | published to PyPI after the pipeline by the library's own `publish` job, which also tells the fleet a release is out (see Publishing a Python library) | that job waits until PyPI serves the release (`verify` skips and says so) |
 | `astro-site` | Node with npm or pnpm, typecheck, build | the API contract suites the site consumes; end-to-end tests where it has them | site bundle | Cloudflare Pages, uploaded from the pipeline | the site answers, and the upload Pages serves is the release's version and artifact |
 | `npm-library` | Node with npm or pnpm, typecheck, lint, tests | contract suites where it ships them | npm package | published to the registry by `release` | the published version resolves |
@@ -395,6 +396,7 @@ thing that was built and tested.
 | `python-library` | `uv build`: the wheel and sdist (`dist/`) |
 | `python-service` | the wheel and sdist (`dist/`), and with `lambda-handler` set, the Lambda zip and `target.json`, what it was built for (`lambda/`). With `lambda-functions`, the one zip serves every function's handler, each probed, and `target.json` lists them (see Several Lambda functions) |
 | `api-service` | the container image from the `Dockerfile`, built with the build argument `SOURCE_COMMIT`, the commit, for a Dockerfile that declares `ARG SOURCE_COMMIT` to report (an image deploy has no platform variable naming it), and saved as a docker-archive tarball with its image ID (`image/`). It is never pushed; a deploy pushes what it takes |
+| `railway-cron` | the container image, as `api-service` |
 | `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`), with the site's Pages Functions compiled into it when it has a `functions/` directory (see Pages Functions, below) |
 | `npm-library` | `npm pack` (or `pnpm pack`), after the `build` script where there is one (`package/`) |
 | `terraform-infra` | none: skipped and says why. The artifact is the reviewed plan, and a plan needs the state backend and the providers' credentials, which the build stage does not hold |
@@ -538,6 +540,7 @@ thing that changes what runs.
 | `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy). In development with no `lambda-function-name`, none: there is no development function, and the stage skips and says so |
 | `python-service` with `lambda-functions` | AWS Lambda, several functions | `lambda-deploy.yml` once for each function the environment has, each with its own role (see Several Lambda functions) |
 | `api-service` | Railway | the artifact's image pushed to GHCR as the deploy record, and the run's commit uploaded to the Railway service, which builds it from the same Dockerfile |
+| `railway-cron` | Railway, several cron services | as `api-service`, to each service in `railway-services` in turn, in production only: development has no environment and the stage skips and says so. It refuses to start inside `railway-blocked-window` |
 | `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle, with the Pages Functions the build compiled into it |
 | `python-library` | none: skipped and says why | the library's own `publish` job puts the artifact on PyPI after the pipeline (see Publishing a Python library) |
 | `npm-library` | none: skipped and says why | `release` publishes it |
@@ -596,6 +599,18 @@ offers on its Pro plan alone. On Pro, the service's source can become
 `image("ghcr.io/<owner>/<repo>:<environment>")` with credentials, and the
 stage would move that tag and ask for a deployment instead of uploading.
 
+**Railway cron services.** A `railway-cron` repository (db-ops) is one
+image that runs as several Railway cron services, in production alone.
+The deploy is the `api-service` one, made for each service in
+`railway-services` in turn: the image goes to GHCR, the commit is uploaded
+to each service and must report its deployment `SUCCESS` before the next,
+and only then does `production-deployed` move. A failure leaves the record
+where it was, so a re-run deploys every service again. A deploy restarts a
+service's run in progress, so with `railway-blocked-window` set (db-ops'
+drill window) the stage refuses to start inside it and says when to re-run.
+The services keep no source of their own, as an API's do, and their IaC
+stays with `railway-plan.yml` and `railway-apply.yml`.
+
 **Cloudflare Pages.** The stage uploads the site bundle with the wrangler
 locked in `tools/wrangler` (an exact version and its `package-lock.json`,
 moved by Dependabot) and installed by `.github/actions/wrangler`, as the
@@ -617,7 +632,9 @@ domains. The upload carries the commit and the message above.
 | `aws-role-arn`, `aws-region`, `lambda-function-name` | empty | `python-service`: the function for this environment, from the cog's `terraform output` |
 | `railway-service` | empty | `api-service`: the service's name in the project the token is scoped to |
 | `image-repository` | `ghcr.io/<owner>/<repo>` | `api-service`: where the image is pushed and the service pulls from; on `ghcr.io` |
-| `railway-deploy-minutes` | `15` | `api-service`: how long to wait for Railway to report the deployment healthy |
+| `railway-deploy-minutes` | `15` | `api-service`, `railway-cron`: how long to wait for Railway to report each deployment healthy |
+| `railway-services` | empty | `railway-cron`: the cron services the image runs as, whitespace-separated |
+| `railway-blocked-window`, `railway-blocked-window-reason` | empty | `railway-cron`: `<DD> <HH>-<HH>` in UTC when a deploy would stop scheduled work (db-ops' drill), as `railway-apply.yml`'s `blocked-window`; the deploy refuses to start inside it |
 | `pages-project`, `cloudflare-account-id` | empty | `astro-site`: the Pages project and its account |
 | `pages-production-branch`, `pages-development-branch` | `main`, `dev` | `astro-site`: the branch each environment uploads as |
 | `node-version` | `22` | `astro-site`: the Node wrangler runs on |
@@ -734,6 +751,7 @@ release to the exact artifact, and then asks the running target itself:
 | Target | Verified when | What it rules out |
 |---|---|---|
 | Railway (`api-service`) | the GHCR deploy record `<environment>-deployed` holds the image pushed for this version (the deploy stage moves it only after Railway reports that deployment healthy), and then, at `url`, `/health` answers `{"status": "ok"}` and `/version` reports one of: the release, the build's version, or what the build declares (the build's version without its `+g` part) | a record left on another image; a service down or unhealthy at its public address; an older build still answering (in production, the previous deploy reports the previous release) |
+| Railway cron services (`railway-cron`) | the GHCR deploy record `production-deployed` holds the image pushed for this version. The deploy stage moved it only after every service reported its deployment healthy; a cron service has no endpoint to ask | a record left on another image |
 | Lambda (`python-service`) | `get-function-configuration` reports the function `Active`, its `LastUpdateStatus` `Successful`, and its `CodeSha256` that of the artifact's zip. With `lambda-functions`, every function the environment has, each asked in a job of its own with its own role; the stage's record is verified only when all of them are | an update still in progress or failed; any other code; one function left behind |
 | Cloudflare Pages (`astro-site`) | the site at `url` answers, and the deployment Pages serves in the environment carries `pipeline-deploy version=<this version> artifact=<this digest>` | a site that does not answer; a Git build or another upload being served |
 | npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
@@ -1313,7 +1331,7 @@ that calls it:
     strategy:
       fail-fast: false
       matrix:
-        profile: [python-service, api-service, python-library, astro-site, npm-library, terraform-infra, shared-workflows]
+        profile: [python-service, api-service, railway-cron, python-library, astro-site, npm-library, terraform-infra, shared-workflows]
     uses: ./.github/workflows/pipeline.yml
     with:
       profile: ${{ matrix.profile }}

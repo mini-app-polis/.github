@@ -35,7 +35,7 @@ on:
   workflow_call:
     inputs:
       profile:
-        description: "The repository's profile (README, \"Profiles\"): python-service, api-service, python-library, astro-site, npm-library, terraform-infra or shared-workflows."
+        description: "The repository's profile (README, \"Profiles\"): python-service, api-service, railway-cron, python-library, astro-site, npm-library, terraform-infra or shared-workflows."
         type: string
         required: true
       working-directory:
@@ -208,7 +208,7 @@ jobs:
           case "${PROFILE}" in
             python-library|python-service)
               kind=python ;;
-            api-service)
+            api-service|railway-cron)
               kind=image ;;
             astro-site)
               kind=site ;;
@@ -275,7 +275,7 @@ jobs:
             fi
           fi
           if [ "${kind}" = image ] && [ ! -f "${DOCKERFILE}" ]; then
-            echo "::error::No ${DOCKERFILE}: the api-service artifact is a container image built from it."
+            echo "::error::No ${DOCKERFILE}: the ${PROFILE} artifact is a container image built from it."
             exit 1
           fi
           lambda=false

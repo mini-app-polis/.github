@@ -51,7 +51,8 @@
 #                                   key keeps it as a repository secret of
 #                                   this name, which wins over the org's)
 #   RAILWAY_TOKEN,                  api-service: production's and
-#   RAILWAY_TOKEN_DEVELOPMENT       development's project tokens
+#   RAILWAY_TOKEN_DEVELOPMENT       development's project tokens;
+#                                   railway-cron: production's alone
 #   CLOUDFLARE_PAGES_API_TOKEN      astro-site
 #
 # The inputs are the stage workflows' own, by the same names and with the
@@ -226,9 +227,21 @@ on:
         type: string
         default: ""
       railway-deploy-minutes:
-        description: "api-service: how long to wait for Railway to report the deployment healthy."
+        description: "api-service, railway-cron: how long to wait for Railway to report each deployment healthy."
         type: number
         default: 15
+      railway-services:
+        description: "railway-cron: the Railway cron services the image runs as, whitespace-separated, in the project RAILWAY_TOKEN is scoped to."
+        type: string
+        default: ""
+      railway-blocked-window:
+        description: "railway-cron: `<DD> <HH>-<HH>` in UTC when a deploy would interrupt scheduled work; the deploy refuses to start inside it. Empty blocks nothing."
+        type: string
+        default: ""
+      railway-blocked-window-reason:
+        description: "railway-cron: what the blocked window protects."
+        type: string
+        default: "a redeploy now would interrupt scheduled work"
       pages-project:
         description: "astro-site: the Cloudflare Pages project."
         type: string
@@ -410,6 +423,9 @@ jobs:
       railway-service: ${{ inputs.railway-service }}
       image-repository: ${{ inputs.image-repository }}
       railway-deploy-minutes: ${{ inputs.railway-deploy-minutes }}
+      railway-services: ${{ inputs.railway-services }}
+      railway-blocked-window: ${{ inputs.railway-blocked-window }}
+      railway-blocked-window-reason: ${{ inputs.railway-blocked-window-reason }}
       pages-project: ${{ inputs.pages-project }}
       cloudflare-account-id: ${{ inputs.cloudflare-account-id }}
       pages-production-branch: ${{ inputs.pages-production-branch }}

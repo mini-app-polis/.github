@@ -6,6 +6,9 @@
 #                    image pushed for this version), then the service at
 #                    `url`: /health answers {"status": "ok"} and /version
 #                    reports this version, or the version its build declares
+#   railway-cron     the deploy record alone, in production: the services
+#                    answer nothing, and the deploy moved the record only
+#                    once every one of them reported healthy
 #   python-service   the Lambda function: Active, its last update
 #                    Successful, and its code the artifact's zip (CodeSha256)
 #                    (nothing in development when there is no development
@@ -283,6 +286,12 @@ jobs:
               else kind=lambda
               fi ;;
             api-service) kind=railway ;;
+            railway-cron)
+              if [ "${ENVIRONMENT}" = development ]; then
+                kind=none
+                reason="A railway-cron repository runs in production only: the deploy stage deployed nothing to development to verify."
+              else kind=railway
+              fi ;;
             astro-site) kind=pages ;;
             python-library)
               kind=none
@@ -307,7 +316,7 @@ jobs:
             if [ "${TARGET}" = live ]; then
               missing=""
               case "${kind}" in
-                railway) [ -n "${URL}" ] || missing="url" ;;
+                railway) [ "${PROFILE}" = railway-cron ] || [ -n "${URL}" ] || missing="url" ;;
                 pages) [ -n "${PAGES_PROJECT}" ] && [ -n "${CF_ACCOUNT}" ] || missing="pages-project and cloudflare-account-id" ;;
                 lambda) [ -n "${ROLE}" ] && [ -n "${REGION}" ] && [ -n "${FUNCTION}" ] && [ -n "${ARTIFACT_NAME}" ] && [ -n "${ARTIFACT_DIGEST}" ] \
                   || missing="aws-role-arn, aws-region, lambda-function-name, artifact-name and artifact-digest" ;;
@@ -323,8 +332,9 @@ jobs:
           # and failure as a live run.
           # Several functions are each asked in a job of their own (the
           # lambdas job); the verify job records what they found.
+          # A cron service answers nothing: its deploy record is the check.
           case "${kind}" in
-            railway) probe=http ;;
+            railway) if [ "${PROFILE}" = railway-cron ]; then probe=record; else probe=http; fi ;;
             none|lambdas) probe="" ;;
             *) probe="${kind}" ;;
           esac
@@ -599,7 +609,7 @@ jobs:
 
       - name: What counts as verified
         id: check
-        if: needs.plan.outputs.kind != 'none' && needs.plan.outputs.kind != 'lambdas'
+        if: needs.plan.outputs.kind != 'none' && needs.plan.outputs.kind != 'lambdas' && needs.plan.outputs.probe != 'record'
         env:
           PROBE: ${{ needs.plan.outputs.probe }}
           URL: ${{ inputs.url }}
@@ -638,7 +648,7 @@ jobs:
 
       - name: Ask the target until it runs this version
         id: poll
-        if: needs.plan.outputs.kind != 'none' && needs.plan.outputs.kind != 'lambdas' && steps.record.outputs.ok != 'false'
+        if: needs.plan.outputs.kind != 'none' && needs.plan.outputs.kind != 'lambdas' && needs.plan.outputs.probe != 'record' && steps.record.outputs.ok != 'false'
         uses: $/.github/actions/verify-decision
         env:
           VERIFY_URL: ${{ steps.check.outputs.url }}
@@ -675,6 +685,7 @@ jobs:
           POLL_REASON: ${{ steps.poll.outputs.reason }}
           LAMBDAS: ${{ needs.lambdas.result }}
           FUNCTIONS: ${{ needs.plan.outputs.functions }}
+          PROBE: ${{ needs.plan.outputs.probe }}
           SHA: ${{ inputs.sha || github.sha }}
         run: |
           set -euo pipefail
@@ -688,6 +699,10 @@ jobs:
               POLL_VERIFIED=false
               POLL_REASON="Not every function runs the build's zip (${LAMBDAS}); each function's lambda job says which: ${names}."
             fi
+          fi
+          if [ "${PROBE}" = record ] && [ "${RECORD_OK}" = true ]; then
+            POLL_VERIFIED=true
+            POLL_REASON="The services have no endpoint to ask; the deploy record is the check."
           fi
           if [ "${RECORD_OK}" = false ]; then
             reason="${RECORD_REASON}"

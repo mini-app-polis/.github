@@ -160,7 +160,7 @@ jobs:
           case "${PROFILE}" in
             python-library) need 'dist/*.whl'; need 'dist/*.tar.gz' ;;
             python-service) need 'dist/*.whl'; need 'dist/*.tar.gz'; need lambda/worker.zip; need lambda/target.json ;;
-            api-service) need image/image.tar; need image/image-id ;;
+            api-service|railway-cron) need image/image.tar; need image/image-id ;;
             astro-site)
               need site/site.tar.gz
               # The fixture has a Pages Function, compiled into the bundle
@@ -305,6 +305,14 @@ jobs:
               [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ] && first="${PROD_FIRST%%/*}"
               expect "production, first" "${PROD_FIRST}" "${first}/${PROD}"
               expect "production, again" "${PROD_AGAIN}" "false/${PROD}" ;;
+            railway-cron)
+              # Production only: development has nothing to deploy to.
+              expect "development, first" "${DEV_FIRST}" "false/"
+              expect "development, again" "${DEV_AGAIN}" "false/"
+              first=true
+              [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ] && first="${PROD_FIRST%%/*}"
+              expect "production, first" "${PROD_FIRST}" "${first}/${PROD}"
+              expect "production, again" "${PROD_AGAIN}" "false/${PROD}" ;;
             *)
               for run in "${DEV_FIRST}" "${DEV_AGAIN}" "${PROD_FIRST}" "${PROD_AGAIN}"; do
                 expect "nothing to deploy" "${run}" "false/"
@@ -441,11 +449,11 @@ jobs:
           dev_record="$(record development)"
           prod_record="$(record production)"
           case "${PROFILE}" in
-            python-service|api-service|astro-site|npm-library)
+            python-service|api-service|railway-cron|astro-site|npm-library)
               case "${PROFILE}" in
-                npm-library)
-                  expect "development: nothing published to verify" "${DEV_RESULT}" "skipped/success"
-                  [ -z "${dev_record}" ] && echo "ok: no development record" || { echo "::error::a library left a development record"; failures=$((failures + 1)); } ;;
+                npm-library|railway-cron)
+                  expect "development: nothing deployed there to verify" "${DEV_RESULT}" "skipped/success"
+                  [ -z "${dev_record}" ] && echo "ok: no development record" || { echo "::error::${PROFILE} left a development record"; failures=$((failures + 1)); } ;;
                 *)
                   expect "development verifies" "${DEV_RESULT}" "true/success"
                   if [ -n "${dev_record}" ]; then

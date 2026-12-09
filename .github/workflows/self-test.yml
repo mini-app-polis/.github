@@ -73,6 +73,7 @@ jobs:
         include:
           - { profile: python-service, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: api-service, postgres-image: "pgvector/pgvector:pg16", contract-suite: "", contract-commands: "" }
+          - { profile: railway-cron, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: python-library, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: astro-site, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: npm-library, postgres-image: "", contract-suite: "", contract-commands: "" }
@@ -124,6 +125,7 @@ jobs:
         include:
           - { profile: python-service, lambda-handler: fixture_python_service.handler.lambda_handler, lambda-trigger: schedule }
           - { profile: api-service, lambda-handler: "", lambda-trigger: sqs }
+          - { profile: railway-cron, lambda-handler: "", lambda-trigger: sqs }
           - { profile: python-library, lambda-handler: "", lambda-trigger: sqs }
           - { profile: astro-site, lambda-handler: "", lambda-trigger: sqs }
           - { profile: npm-library, lambda-handler: "", lambda-trigger: sqs }
@@ -396,6 +398,7 @@ jobs:
         include:
           - { profile: python-service, test: python-checks }
           - { profile: api-service, test: python-checks }
+          - { profile: railway-cron, test: python-checks }
           - { profile: python-library, test: python-checks }
           - { profile: astro-site, test: "" }
           - { profile: npm-library, test: "" }
