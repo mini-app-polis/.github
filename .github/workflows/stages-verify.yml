@@ -6,14 +6,20 @@
 #                    image pushed for this version), then the service at
 #                    `url`: /health answers {"status": "ok"} and /version
 #                    reports this version, or the version its build declares
+#   railway-cron     the deploy record alone, in production: the services
+#                    answer nothing, and the deploy moved the record only
+#                    once every one of them reported healthy
 #   python-service   the Lambda function: Active, its last update
 #                    Successful, and its code the artifact's zip (CodeSha256)
 #                    (nothing in development when there is no development
 #                    function)
 #   astro-site       the site at `url` answers, and the deployment Pages
 #                    serves carries this version and this artifact
-#   python-library,  the published version resolves on PyPI or npm; in
-#   npm-library      development nothing is published, and it says so
+#   python-library   nothing, and says so: the library's own publish job
+#                    runs after the pipeline, and its pypi-publish action
+#                    waits until PyPI serves the release
+#   npm-library      the published version resolves on npm; in development
+#                    nothing is published, and it says so
 #   terraform-infra, nothing yet, and says why
 #   shared-workflows
 #
@@ -147,6 +153,14 @@ on:
         description: "python-service: as the deploy stage's. Empty: no Lambda, and nothing to verify."
         type: string
         default: ""
+      lambda-functions:
+        description: "python-service: as the deploy stage's. Every function this environment has must run the build's zip."
+        type: string
+        default: ""
+      lambda-trigger:
+        description: "python-service: as the deploy stage's, for lambda-functions."
+        type: string
+        default: "sqs"
       aws-role-arn:
         description: "python-service: the function's CI deploy role, which may read the function's configuration."
         type: string
@@ -172,7 +186,7 @@ on:
         type: string
         default: "dev"
       package-name:
-        description: "python-library, npm-library: the package's registry name. Empty: read from pyproject.toml or package.json."
+        description: "npm-library: the package's registry name. Empty: read from package.json."
         type: string
         default: ""
       npm-registry:
@@ -212,7 +226,18 @@ jobs:
       kind: ${{ steps.kind.outputs.kind }}
       probe: ${{ steps.kind.outputs.probe }}
       reason: ${{ steps.kind.outputs.reason }}
+      functions: ${{ steps.functions.outputs.functions }}
     steps:
+      - name: The functions to verify
+        id: functions
+        if: inputs.profile == 'python-service' && inputs.lambda-functions != ''
+        uses: $/.github/actions/lambda-functions
+        with:
+          spec: ${{ inputs.lambda-functions }}
+          lambda-handler: ${{ inputs.lambda-handler }}
+          lambda-trigger: ${{ inputs.lambda-trigger }}
+          environment: ${{ inputs.environment }}
+
       - name: Decide what to verify
         id: kind
         env:
@@ -223,6 +248,8 @@ jobs:
           EXPECT_FAILURE: ${{ inputs.expect-failure }}
           FAKE_SERVES: ${{ inputs.fake-serves }}
           HANDLER: ${{ inputs.lambda-handler }}
+          SPEC: ${{ inputs.lambda-functions }}
+          FUNCTION_COUNT: ${{ steps.functions.outputs.count }}
           URL: ${{ inputs.url }}
           ARTIFACT_NAME: ${{ inputs.artifact-name }}
           ARTIFACT_DIGEST: ${{ inputs.artifact-digest }}
@@ -243,7 +270,14 @@ jobs:
           reason=""
           case "${PROFILE}" in
             python-service)
-              if [ -z "${HANDLER}" ]; then
+              if [ -n "${SPEC}" ]; then
+                if [ "${TARGET}" = fake ]; then kind=lambda
+                elif [ "${FUNCTION_COUNT}" = 0 ]; then
+                  kind=none
+                  reason="No function in lambda-functions has a function-name-development: the deploy stage deployed nothing to development to verify."
+                else kind=lambdas
+                fi
+              elif [ -z "${HANDLER}" ]; then
                 kind=none
                 reason="No lambda-handler: the deploy stage deployed nothing for this python-service, so there is nothing to verify."
               elif [ "${TARGET}" = live ] && [ "${ENVIRONMENT}" = development ] && [ -z "${FUNCTION}" ]; then
@@ -252,17 +286,28 @@ jobs:
               else kind=lambda
               fi ;;
             api-service) kind=railway ;;
+            railway-cron)
+              if [ "${ENVIRONMENT}" = development ]; then
+                kind=none
+                reason="A railway-cron repository runs in production only: the deploy stage deployed nothing to development to verify."
+              else kind=railway
+              fi ;;
             astro-site) kind=pages ;;
-            python-library|npm-library)
+            python-library)
+              kind=none
+              reason="A Python library reaches PyPI after the pipeline, through the repository's own publish job, and the pypi-publish action there waits until PyPI serves the release before it passes. There is nothing published yet for this stage to check (README, \"Publishing a Python library\")." ;;
+            npm-library)
               if [ "${ENVIRONMENT}" = development ]; then
                 kind=none
                 reason="A library is published only by a release, on main; development has no published version to check."
-              elif [ "${PROFILE}" = python-library ]; then kind=pypi
               else kind=npm
               fi ;;
             terraform-infra)
               kind=none
               reason="Its check is a fresh plan showing no changes, which needs the state backend and the providers' credentials. Until the plan is a pipeline artifact, the repository's own Terraform workflow is where that is seen." ;;
+            catalog)
+              kind=none
+              reason="A catalog is published, and its publish checked, by the repository's own job after the pipeline; nothing was deployed here to verify." ;;
             shared-workflows)
               kind=none
               reason="Nothing is deployed: the release moves the major tag, and the fixtures ran against this commit before it was released." ;;
@@ -274,10 +319,12 @@ jobs:
             if [ "${TARGET}" = live ]; then
               missing=""
               case "${kind}" in
-                railway) [ -n "${URL}" ] || missing="url" ;;
+                railway) [ "${PROFILE}" = railway-cron ] || [ -n "${URL}" ] || missing="url" ;;
                 pages) [ -n "${PAGES_PROJECT}" ] && [ -n "${CF_ACCOUNT}" ] || missing="pages-project and cloudflare-account-id" ;;
                 lambda) [ -n "${ROLE}" ] && [ -n "${REGION}" ] && [ -n "${FUNCTION}" ] && [ -n "${ARTIFACT_NAME}" ] && [ -n "${ARTIFACT_DIGEST}" ] \
                   || missing="aws-role-arn, aws-region, lambda-function-name, artifact-name and artifact-digest" ;;
+                lambdas) [ -n "${REGION}" ] && [ -n "${ARTIFACT_NAME}" ] && [ -n "${ARTIFACT_DIGEST}" ] \
+                  || missing="aws-region, artifact-name and artifact-digest" ;;
               esac
               [ -z "${missing}" ] || fail "${PROFILE} verifies ${kind}: pass ${missing}."
             fi
@@ -286,9 +333,12 @@ jobs:
           # What the poll asks. The stand-in is a service, whatever the
           # profile, so the self-test drives the same poll, record, alarm
           # and failure as a live run.
+          # Several functions are each asked in a job of their own (the
+          # lambdas job); the verify job records what they found.
+          # A cron service answers nothing: its deploy record is the check.
           case "${kind}" in
-            railway) probe=http ;;
-            none) probe="" ;;
+            railway) if [ "${PROFILE}" = railway-cron ]; then probe=record; else probe=http; fi ;;
+            none|lambdas) probe="" ;;
             *) probe="${kind}" ;;
           esac
           [ "${TARGET}" = fake ] && [ "${kind}" != none ] && probe=http
@@ -299,8 +349,74 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "${PROFILE} in ${ENVIRONMENT}: ${kind} (${TARGET}), asked by the ${probe:-no} probe"
 
-  verify:
+  # Several AWS Lambda functions: each is asked, with its own deploy role,
+  # until it runs the build's zip, in a job of its own. The verify job
+  # below records the result over all of them, and raises the alarm.
+  lambdas:
     needs: plan
+    if: needs.plan.outputs.kind == 'lambdas'
+    name: lambda (${{ matrix.function.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        function: ${{ fromJSON(needs.plan.outputs.functions) }}
+    permissions:
+      contents: read
+      id-token: write # the function's OIDC role
+    steps:
+      - name: Take the build stage's artifact
+        id: artifact
+        uses: $/.github/actions/fetch-artifact
+        with:
+          name: ${{ inputs.artifact-name }}
+          digest: ${{ inputs.artifact-digest }}
+
+      - name: What the function should run
+        id: zip
+        env:
+          DIR: ${{ steps.artifact.outputs.path }}
+        run: |
+          set -euo pipefail
+          zip="${DIR}/lambda/worker.zip"
+          [ -f "${zip}" ] || { echo "::error::The artifact has no lambda/worker.zip."; exit 1; }
+          echo "code-sha256=$(openssl dgst -sha256 -binary "${zip}" | base64)" >> "$GITHUB_OUTPUT"
+
+      - name: Assume the function's deploy role, which may read it
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ matrix.function.role }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Ask the function until it runs this zip
+        id: poll
+        uses: $/.github/actions/verify-decision
+        env:
+          VERIFY_FUNCTION: ${{ matrix.function.name }}
+        with:
+          kind: lambda
+          want: Active/Successful:${{ steps.zip.outputs.code-sha256 }}
+          version: ${{ inputs.version }}
+          build-version: ${{ inputs.build-version }}
+          timeout-seconds: ${{ inputs.verify-timeout-seconds }}
+          initial-seconds: ${{ inputs.poll-initial-seconds }}
+          max-seconds: ${{ inputs.poll-max-seconds }}
+
+      - name: Verified or not
+        if: always()
+        env:
+          FUNCTION: ${{ matrix.function.name }}
+          VERIFIED: ${{ steps.poll.outputs.verified }}
+          REASON: ${{ steps.poll.outputs.reason }}
+        run: |
+          set -euo pipefail
+          printf '### verify: %s, %s\n\n%s\n' "${FUNCTION}" "${VERIFIED:-not asked}" "${REASON:-the job stopped before it asked}" >> "$GITHUB_STEP_SUMMARY"
+          [ "${VERIFIED}" = true ] || { echo "::error title=verify failed (${FUNCTION})::${REASON:-the job stopped before it asked the function}"; exit 1; }
+
+  verify:
+    needs: [plan, lambdas]
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -473,24 +589,20 @@ jobs:
       # ---- Libraries: the package's name -----------------------------------
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: (needs.plan.outputs.kind == 'pypi' || needs.plan.outputs.kind == 'npm') && inputs.package-name == ''
+        if: needs.plan.outputs.kind == 'npm' && inputs.package-name == ''
         with:
           persist-credentials: false
 
       - name: "Library: the package's name"
         id: package
-        if: needs.plan.outputs.kind == 'pypi' || needs.plan.outputs.kind == 'npm'
+        if: needs.plan.outputs.kind == 'npm'
         working-directory: ${{ inputs.package-name == '' && inputs.working-directory || '.' }}
         env:
           NAME: ${{ inputs.package-name }}
         run: |
           set -euo pipefail
           if [ -z "${NAME}" ]; then
-            if [ "${KIND}" = pypi ]; then
-              NAME="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["name"])')"
-            else
-              NAME="$(jq -r '.name // empty' package.json)"
-            fi
+            NAME="$(jq -r '.name // empty' package.json)"
           fi
           [ -n "${NAME}" ] || { echo "::error::No package name: pass package-name."; exit 1; }
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
@@ -500,7 +612,7 @@ jobs:
 
       - name: What counts as verified
         id: check
-        if: needs.plan.outputs.kind != 'none'
+        if: needs.plan.outputs.kind != 'none' && needs.plan.outputs.kind != 'lambdas' && needs.plan.outputs.probe != 'record'
         env:
           PROBE: ${{ needs.plan.outputs.probe }}
           URL: ${{ inputs.url }}
@@ -529,7 +641,7 @@ jobs:
               fi
               # The upload carries the version deployed exactly.
               want="${VERSION}" ;;
-            pypi|npm) want="${VERSION}" ;;
+            npm) want="${VERSION}" ;;
             *) echo "::error::No check for probe '${PROBE}'."; exit 1 ;;
           esac
           {
@@ -539,7 +651,7 @@ jobs:
 
       - name: Ask the target until it runs this version
         id: poll
-        if: needs.plan.outputs.kind != 'none' && steps.record.outputs.ok != 'false'
+        if: needs.plan.outputs.kind != 'none' && needs.plan.outputs.kind != 'lambdas' && needs.plan.outputs.probe != 'record' && steps.record.outputs.ok != 'false'
         uses: $/.github/actions/verify-decision
         env:
           VERIFY_URL: ${{ steps.check.outputs.url }}
@@ -574,10 +686,27 @@ jobs:
           RECORD_REASON: ${{ steps.record.outputs.reason }}
           POLL_VERIFIED: ${{ steps.poll.outputs.verified }}
           POLL_REASON: ${{ steps.poll.outputs.reason }}
+          LAMBDAS: ${{ needs.lambdas.result }}
+          FUNCTIONS: ${{ needs.plan.outputs.functions }}
+          PROBE: ${{ needs.plan.outputs.probe }}
           SHA: ${{ inputs.sha || github.sha }}
         run: |
           set -euo pipefail
           verified=false
+          if [ "${KIND}" = lambdas ]; then
+            names="$(jq -r 'map(.name) | join(", ")' <<< "${FUNCTIONS:-[]}")"
+            if [ "${LAMBDAS}" = success ]; then
+              POLL_VERIFIED=true
+              POLL_REASON="Every function runs the build's zip: ${names}."
+            else
+              POLL_VERIFIED=false
+              POLL_REASON="Not every function runs the build's zip (${LAMBDAS}); each function's lambda job says which: ${names}."
+            fi
+          fi
+          if [ "${PROBE}" = record ] && [ "${RECORD_OK}" = true ]; then
+            POLL_VERIFIED=true
+            POLL_REASON="The services have no endpoint to ask; the deploy record is the check."
+          fi
           if [ "${RECORD_OK}" = false ]; then
             reason="${RECORD_REASON}"
           elif [ "${POLL_VERIFIED}" = true ]; then

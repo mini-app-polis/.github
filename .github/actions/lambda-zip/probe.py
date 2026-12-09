@@ -10,11 +10,14 @@ import sys
 print(f"runtime: python {platform.python_version()} on {platform.machine()}")
 package = importlib.import_module(os.environ["PACKAGE"])
 failed = []
-for m in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
-    try:
-        importlib.import_module(m.name)
-    except Exception as exc:
-        failed.append(f"{m.name}: {type(exc).__name__}: {exc}")
+# WALK=0: another function of the same zip, whose package an earlier probe
+# has already walked.
+if os.environ.get("WALK", "1") != "0":
+    for m in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+        try:
+            importlib.import_module(m.name)
+        except Exception as exc:
+            failed.append(f"{m.name}: {type(exc).__name__}: {exc}")
 if failed:
     print("::error::the package does not import in the Lambda runtime")
     for line in failed:

@@ -2,7 +2,10 @@
 # The steps of the lambda-zip action that are shell, one subcommand each so
 # the action can put QEMU between the glibc guard and the runtime guard.
 # Everything comes in through the environment the action sets; see its
-# header for what each guard is for.
+# header for what each guard is for. EXTRA_HANDLERS, when set, holds the
+# zip's other functions, one "<handler> <trigger>" a line: each is checked,
+# found at the zip root and probed as the handler is, and target.json lists
+# them all.
 #
 #   lambda-zip.sh resolve   validate the target, write its parameters to $GITHUB_OUTPUT
 #   lambda-zip.sh build     install the locked dependencies and the project into $BUILD (guard 1)
@@ -38,6 +41,18 @@ case "${1:-}" in
       exit 1
     fi
     module="${HANDLER%.*}"
+    while read -r extra extra_trigger; do
+      [ -n "${extra}" ] || continue
+      if ! [[ "${extra}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$ ]]; then
+        echo "::error::handler must be module.path.function, got '${extra}'"
+        exit 1
+      fi
+      case "${extra_trigger}" in
+        sqs|schedule) ;;
+        *) echo "::error::${extra}: trigger must be sqs or schedule, got '${extra_trigger}'"; exit 1 ;;
+      esac
+      echo "lambda-zip: also ${extra} (${extra_trigger})"
+    done <<< "${EXTRA_HANDLERS:-}"
     {
       echo "wheel-arch=${wheel_arch}"
       echo "docker-platform=${platform}"
@@ -79,6 +94,15 @@ case "${1:-}" in
       echo "::error::${MODULE_PATH} is not at the zip root; the handler cannot resolve"
       exit 1
     fi
+    while read -r extra _; do
+      [ -n "${extra}" ] || continue
+      extra_path="${extra%.*}"
+      extra_path="${extra_path//.//}.py"
+      if [ ! -f "${BUILD}/${extra_path}" ]; then
+        echo "::error::${extra_path} is not at the zip root; ${extra} cannot resolve"
+        exit 1
+      fi
+    done <<< "${EXTRA_HANDLERS:-}"
     ;;
 
   glibc)
@@ -95,11 +119,27 @@ case "${1:-}" in
     ;;
 
   probe)
-    docker run --rm -i --platform "${DOCKER_PLATFORM}" \
-      -v "${BUILD}:/var/task:ro" -e PYTHONPATH=/var/task \
-      -e PACKAGE -e MODULE -e FUNC -e TRIGGER \
-      --entrypoint /var/lang/bin/python3 \
-      "public.ecr.aws/lambda/python:${PY}" - < "${here}/probe.py"
+    run_probe() {
+      docker run --rm -i --platform "${DOCKER_PLATFORM}" \
+        -v "${BUILD}:/var/task:ro" -e PYTHONPATH=/var/task \
+        -e PACKAGE -e MODULE -e FUNC -e TRIGGER -e WALK \
+        --entrypoint /var/lang/bin/python3 \
+        "public.ecr.aws/lambda/python:${PY}" - < "${here}/probe.py"
+    }
+    WALK=1 run_probe
+    # The other functions: each handler resolves and answers its probe. The
+    # import walk is not repeated for a package it has already covered.
+    walked=" ${PACKAGE} "
+    while read -r extra extra_trigger; do
+      [ -n "${extra}" ] || continue
+      module="${extra%.*}"
+      package="${module%%.*}"
+      walk=1
+      [[ "${walked}" == *" ${package} "* ]] && walk=0
+      walked="${walked}${package} "
+      echo "probe: ${extra} (${extra_trigger})"
+      PACKAGE="${package}" MODULE="${module}" FUNC="${extra##*.}" TRIGGER="${extra_trigger}" WALK="${walk}" run_probe
+    done <<< "${EXTRA_HANDLERS:-}"
     ;;
 
   package)
@@ -114,9 +154,13 @@ case "${1:-}" in
     fi
     # What the zip was built for, so a deploy that takes it from the build
     # stage can refuse a function it was not built for.
+    # `functions` lists every handler the zip was probed for, the first
+    # being `handler`; a deploy of any one of them may take the zip.
+    functions="$(printf '%s %s\n%s\n' "${HANDLER}" "${TRIGGER}" "${EXTRA_HANDLERS:-}" \
+      | jq -R -s -c '[split("\n")[] | select(length > 0) | split(" ") | {handler: .[0], trigger: .[1]}]')"
     jq -n --arg handler "${HANDLER}" --arg architecture "${ARCH}" \
-      --arg python "${PY}" --arg trigger "${TRIGGER}" \
-      '{handler: $handler, architecture: $architecture, "python-version": $python, trigger: $trigger}' \
+      --arg python "${PY}" --arg trigger "${TRIGGER}" --argjson functions "${functions}" \
+      '{handler: $handler, architecture: $architecture, "python-version": $python, trigger: $trigger, functions: $functions}' \
       > "${OUT}/target.json"
     {
       echo "zip=${OUT}/worker.zip"

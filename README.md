@@ -119,9 +119,10 @@ That is the caller's whole contract with the pipeline:
   granted only its own.
 - **Outputs.** For a job of the caller's own that runs after the pipeline
   (`needs: pipeline`): `published` (`true` when the commit has a release),
-  `version` (the release's) and `deployed` (`true` when the run changed the
-  deploy target), such as a job that rebuilds a site's pages after a
-  production deploy.
+  `version` (the release's), `deployed` (`true` when the run changed the
+  deploy target), and `artifact-name` and `artifact-digest` (the build's
+  artifact in the run), such as a job that rebuilds a site's pages after a
+  production deploy, or a library's `publish` job.
 
 In the run every job's name starts with `pipeline / `: the gate is
 `pipeline / stages / test`, the deploy stage's first job
@@ -142,8 +143,9 @@ separate workflows.
 | Unit tests | `unit` | every event | — | `build` |
 | Integration tests | `integration` | every event | — | `build` |
 | Contract tests | `contract` | every event | — | `build` |
+| Terraform plan | `plan` | every event | — | `build` |
 | Security | `security` | every event | — | `build` |
-| Test gate | `test` | every event | `lint`, `unit`, `integration`, `contract`, `security` | `build` |
+| Test gate | `test` | every event | `lint`, `unit`, `integration`, `contract`, `plan`, `security` | `build` |
 | Build | `build` | every event | `test` | everything after it |
 | Pre-release evaluation | `evaluate-pre` | push to `main` | `build` | `release` |
 | Release | `release` | push to `main` | `build`, `evaluate-pre` | `deploy` on `main` |
@@ -181,7 +183,8 @@ decides on the evaluation it asked for (see Evaluation stages).
 | Stage | Inputs | Outputs and artifacts | Safe to re-run because |
 |---|---|---|---|
 | `lint`, `unit`, `integration`, `contract` | the commit; the profile's commands; for `integration`, the Postgres service container the caller names; for `contract`, the contract suite the caller names, at the release its lock holds, and the development API | what ran and its result in the job summary, or why the stage had nothing to run | `lint`, `unit` and `integration` change nothing outside the run; `contract` writes only fixed rows the development API upserts, so a second run converges on the first |
-| `test` | the results of `lint`, `unit`, `integration`, `contract` and `security` | a table of them in the job summary | it only reads them |
+| `plan` | the commit; `terraform-infra`'s root, its read-only role and tokens | the plan in the job summary, never as a file | it takes no lock and changes nothing |
+| `test` | the results of `lint`, `unit`, `integration`, `contract`, `plan` and `security` | a table of them in the job summary | it only reads them |
 | `security` | the commit; the profile's language and package manager | findings in the job summary | it changes nothing outside the run |
 | `build` | the commit; the profile's build | `artifact-name`, `artifact-digest`; the artifact (wheel, Lambda zip, container image or site bundle) and its SBOM, kept with the run | an artifact for this commit already in the run is reused, not rebuilt: it is checked against its seal and reported with the same digest |
 | `evaluate-pre` | `repo`, `sha`, `phase: pre-release` | `result` (`pass`, `blocked`, `timeout`, `unsupported` or `not-requested`); the evaluation's ids, `message-id` (the request) and `run-id` (the run its findings are filed under); the findings in the job summary | it only asks for an evaluation and reads it: a re-run asks again and decides on the newest evaluation of (repo, sha, phase) that started after its own request. The API does not yet answer a repeated request with the evaluation it already has, so a re-run costs a second evaluation, filed under its own run |
@@ -213,11 +216,28 @@ the repository's inputs override their defaults.
 |---|---|---|---|---|---|
 | `python-service` | uv, ruff, mypy, pytest | Postgres service container where the repository's tests need it; contract suites it consumes | wheel and sdist, with the Lambda zip when it names a handler | AWS Lambda functions, or Railway services | the function is active, its last update succeeded, and its code is the release's zip |
 | `api-service` | uv, ruff, mypy, pytest | Postgres service container; the contract suites it provides and consumes | container image | Railway | the deploy record holds the release's image, `/health` answers, and `/version` reports the release or the version its build declares |
-| `python-library` | uv, ruff, mypy, pytest | contract suites against the development API where it ships them | wheel and sdist | published to PyPI by `release`, which also tells the fleet a release is out | the published version resolves on PyPI |
+| `railway-cron` | uv, ruff, mypy, pytest | Postgres service container where its tests need it | container image | Railway cron services, in production only | the deploy record holds the release's image (the services answer nothing to ask) |
+| `python-library` | uv, ruff, mypy, pytest | contract suites against the development API where it ships them | wheel and sdist | published to PyPI after the pipeline by the library's own `publish` job, which also tells the fleet a release is out (see Publishing a Python library) | that job waits until PyPI serves the release (`verify` skips and says so) |
 | `astro-site` | Node with npm or pnpm, typecheck, build | the API contract suites the site consumes; end-to-end tests where it has them | site bundle | Cloudflare Pages, uploaded from the pipeline | the site answers, and the upload Pages serves is the release's version and artifact |
 | `npm-library` | Node with npm or pnpm, typecheck, lint, tests | contract suites where it ships them | npm package | published to the registry by `release` | the published version resolves |
-| `terraform-infra` | Terraform fmt and validate, the repository's consistency checks | the task contract suite | the reviewed plan, made where credentials are (`build` skips and says so) | `terraform apply` of that plan | a fresh plan shows no changes (not yet: `verify` skips and says so) |
+| `catalog` | the repository's own commands, with uv and the fleet's Python | its own contract suite, by `contract-suite: repository` | none: its catalog is compiled from the release tag | published by the repository's own job after the pipeline | that job's publish (`verify` skips and says so) |
+| `terraform-infra` | Terraform fmt and validate, the repository's consistency checks, and a read-only `plan` stage | the task contract suite, by `contract-suite: repository` | none: the plan is made where the credentials are, in `plan` and again in `deploy` (`build` skips and says so) | `terraform apply` from `main`, in production, then each further root (see Terraform) | a fresh plan shows no changes (not yet: `verify` skips and says so) |
 | `shared-workflows` | workflow static analysis, the pipeline's fixture repositories | — | — | the release moves the major tag | the fixtures passed before the release (`verify` skips and says so) |
+
+`catalog` is ecosystem-standards: data (the standards catalog) and the
+Python scripts that check it, with no package of its own and its version in
+`package.json`, which `release` bumps. Its `lint`, `unit` and `integration`
+stages run the repository's `lint-commands`, `unit-commands` and
+`integration-commands`, from the checkout, with uv and the fleet's Python
+(`UV_PYTHON` is `python-version`), so a stage can say
+`uv run --no-project --with pyyaml python scripts/validate_catalog.py`; a
+stage with no commands is skipped and says so. `lint` has the whole history
+and the tags, for a check of which release a change needs. `build`,
+`deploy` and `verify` skip and say why: the catalog is compiled and
+published by a job of the repository's own after `pipeline`, on
+`published`, from the release tag (`v${{ needs.pipeline.outputs.version }}`),
+since the catalog must declare the version the release cut; the fleet
+evaluation that grades against it then needs that job.
 
 `shared-workflows` is this repository. It works like the rest of the
 fleet: changes land on `dev`, where every push runs the self-tests, and
@@ -239,6 +259,10 @@ its caller that need the `pipeline` job:
 - **Post-deploy work**: a caller job after `pipeline` for a step that
   belongs after the new code is live (rebuilding generated pages). It runs
   in the same run, so the one view holds.
+- **Publishing a Python library**: the `publish` job a `python-library`
+  needs after `pipeline`, which runs the `pypi-publish` action (see
+  Publishing a Python library). It is the profile's deploy, in the caller
+  only because PyPI accepts no other place for it.
 - **Scheduled runs**: a caller may add a `schedule` trigger for work the
   pipeline already defines (a scheduled evaluation), not new stages.
 
@@ -257,6 +281,7 @@ into the tooling each stage runs, and fails on a profile it does not know.
 | `unit` | pytest, leaving out the `integration-tests` directory | the `unit-script` script; skipped when `package.json` has none | skipped | skipped |
 | `integration` | pytest on the `integration-tests` directory, with the Postgres service container when one is named, then `integration-commands` when set; skipped when the directory does not exist | the `integration-script` script; skipped when `package.json` has none | skipped | skipped |
 | `contract` | the named contract suite against the development API; skipped when none is named | the same | the same | the same |
+| `plan` | skipped | skipped | a read-only `terraform plan` of `terraform-dir` against the real providers, with the destroy guard (see Terraform) | skipped |
 | `security` | `security.yml`, Python with uv | `security.yml`, TypeScript | `security.yml`, Python with pip, which finds no dependencies and says so; the secret scan and static analysis still run | the same as `terraform-infra` |
 
 A skipped stage still runs: it writes why in its job summary and as a
@@ -276,22 +301,28 @@ result to its own.
 | `unit-pytest-args` | `--cov=src --cov-report=term-missing` | Python profiles: appended to the `unit` pytest |
 | `integration-tests` | `tests/integration` | Python profiles: the integration tests' directory |
 | `integration-pytest-args` | empty | Python profiles: appended to the `integration` pytest |
-| `integration-commands` | empty | Python profiles: shell commands `integration` runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in `POSTGRES_CONTAINER_ID`, for a `docker exec` of its own client tools) and Node at `node-version` with corepack. For checks that need the database, such as a schema comparison or a black-box suite against the running app. Empty runs none |
+| `lint-commands`, `unit-commands` | empty | `catalog`: the shell commands the stage runs; empty skips it |
+| `integration-commands` | empty | `catalog`: the stage's commands. Python profiles: shell commands `integration` runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in `POSTGRES_CONTAINER_ID`, for a `docker exec` of its own client tools) and Node at `node-version` with corepack. For checks that need the database, such as a schema comparison or a black-box suite against the running app. Empty runs none |
 | `postgres-image` | empty | The `integration` stage's Postgres service container, by exact tag or digest (the fleet's APIs use `pgvector/pgvector:pg16`). Empty starts none; an image with no tag, or `:latest`, fails the stage |
 | `postgres-database` | `pipeline_test` | The container's database. It must end in `_test` |
 | `terraform-dir` | empty | A Python repository's Terraform directory, checked in `lint`; for `terraform-infra`, the directory to check (empty: the repository) |
 | `terraform-version` | `1.16.2` | Match what applies it from the workstation, so fmt agrees |
+| `terraform-roots` | empty | `terraform-infra`: further roots validated in `lint` and applied after `terraform-dir` (see Terraform) |
+| `terraform-prepare-commands` | empty | `terraform-infra`: shell commands run before `init` in `plan` (and in the apply) |
+| `aws-plan-role-arn`, `aws-region` | empty | `terraform-infra`: the read-only role `plan` assumes. Empty: no AWS credentials |
 | `node-version` | `22` | Node profiles: the Node release line |
 | `unit-script` | `test` | Node profiles: the script `unit` runs |
 | `integration-script` | `test:integration` | Node profiles: the script `integration` runs |
-| `contract-suite` | empty | `common-python-utils` for the fleet's shared contract suite; empty for none |
+| `contract-suite` | empty | `common-python-utils` for the fleet's shared contract suite; `repository` for the repository's own (below); empty for none |
+| `contract-commands` | empty | `repository`: the shell commands that run the repository's own suite, from the checkout |
+| `contract-key-env` | `CONTRACT_SUITE_API_KEY` | `repository`: the variable the suite reads the key from. Empty: the suite takes no key |
 | `contract-suite-version` | empty | The common-python-utils release whose suite runs. Empty: the one the repository's `uv.lock` holds. A repository with no such entry (a Node repository) sets it |
 | `contract-api-url` | `https://dev-api.kaianolevine.com` | The development API. A production host is refused |
 | `sbom` | `true` | Have `security` generate and retain a CycloneDX SBOM |
 
 | Secret | Meaning |
 |---|---|
-| `CONTRACT_SUITE_API_KEY` | The development API's contract-suite key (`dev_...`). Needed only when `contract-suite` is set; without it the stage fails rather than passing unrun |
+| `CONTRACT_SUITE_API_KEY` | The development API's key the suite writes with (`dev_...`). Needed when `contract-suite` is set, unless a repository's own suite takes none; without it the stage fails rather than passing unrun |
 
 #### Integration databases
 
@@ -319,6 +350,24 @@ It writes fixed rows to the development API, so it runs only with a
 development key, refuses a production host before anything is fetched (and
 the suite's own guards refuse one again), and waits in one concurrency
 group, `contract-dev-kaiano-api`, which no run cancels partway.
+
+`contract-suite: repository` runs the repository's own suite instead: the
+one common-python-utils keeps in `contract/`, the catalog publish
+ecosystem-standards tests, the task endpoints infra tests. The stage runs
+`contract-commands` from the checkout, with the fleet's uv and Python
+(`UV_PYTHON` is `python-version`), `CONTRACT_API_URL` set to the
+development API, and the `CONTRACT_SUITE_API_KEY` secret exported under the
+name the suite reads (`contract-key-env`; empty for a suite that takes no
+key). The same production-host refusal and the same concurrency group
+apply. A repository whose suite writes with a key of its own (not the
+contract-suite key) keeps it as a repository secret named
+`CONTRACT_SUITE_API_KEY`, which takes precedence over the organisation's:
+
+```yaml
+      contract-suite: repository
+      contract-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/contract -v
+      contract-key-env: ECOSYSTEM_STANDARDS_API_KEY_DEV
+```
 
 #### uv
 
@@ -368,10 +417,12 @@ thing that was built and tested.
 | Profile | Artifact (directory in it) |
 |---|---|
 | `python-library` | `uv build`: the wheel and sdist (`dist/`) |
-| `python-service` | the wheel and sdist (`dist/`), and with `lambda-handler` set, the Lambda zip and `target.json`, what it was built for (`lambda/`) |
+| `python-service` | the wheel and sdist (`dist/`), and with `lambda-handler` set, the Lambda zip and `target.json`, what it was built for (`lambda/`). With `lambda-functions`, the one zip serves every function's handler, each probed, and `target.json` lists them (see Several Lambda functions) |
 | `api-service` | the container image from the `Dockerfile`, built with the build argument `SOURCE_COMMIT`, the commit, for a Dockerfile that declares `ARG SOURCE_COMMIT` to report (an image deploy has no platform variable naming it), and saved as a docker-archive tarball with its image ID (`image/`). It is never pushed; a deploy pushes what it takes |
-| `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`) |
+| `railway-cron` | the container image, as `api-service` |
+| `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`), with the site's Pages Functions compiled into it when it has a `functions/` directory (see Pages Functions, below) |
 | `npm-library` | `npm pack` (or `pnpm pack`), after the `build` script where there is one (`package/`) |
+| `catalog` | none: skipped and says why. The catalog is compiled and published from the release tag after the pipeline |
 | `terraform-infra` | none: skipped and says why. The artifact is the reviewed plan, and a plan needs the state backend and the providers' credentials, which the build stage does not hold |
 | `shared-workflows` | none: skipped and says why. The release moves the major tag |
 
@@ -414,6 +465,22 @@ still passes. They are public by nature, written into the
 bundle and shown in the run's inputs, so a caller passes them from
 repository variables (`${{ vars.NAME }}`), never secrets.
 
+**Pages Functions.** A site with Cloudflare Pages Functions (a
+`functions/` directory, such as `functions/api/calendar.ts`) has them
+compiled into its bundle after the `build` script runs, with the locked
+wrangler the deploy stage uploads with (`wrangler pages functions build`,
+in the `pages-functions` action): `_worker.js/index.js`, one Worker holding
+every Function and everything it imports (the site's own sources, its npm
+dependencies), and `_routes.json`, the routes it serves. That is the form in
+which Pages takes Functions uploaded with a site rather than found beside it,
+and the deploy uploads only the bundle, with no checkout. So the Functions
+are part of the sealed artifact: a change to one changes the artifact's
+digest, and the deploy redeploys. The same sources give the same bytes (the
+one comment wrangler fills with a random temporary file's name is fixed). A
+site with no `functions/` builds exactly as before, and a site whose build
+already writes a `_worker.js` or `_routes.json` of its own is refused rather
+than overwritten. `scripts/test-pages-functions.sh` proves each case.
+
 **Digest.** The artifact's directory is sealed with `SHA256SUMS`, the
 SHA-256 of every file in it by path, and `artifact-digest` is
 `sha256:` and the SHA-256 of that manifest. One digest covers an artifact of
@@ -443,9 +510,11 @@ SEC-005 asks, with the retention `security.yml` gives its own SBOM.
 | `node-version` | `22` | Node profiles: the Node release line |
 | `build-script` | `build` | `astro-site`: the script that builds the site. `npm-library`: run before packing when `package.json` has it |
 | `site-dir` | `dist` | `astro-site`: where the build script writes the site |
+| `functions-dir` | `functions` | `astro-site`: the Pages Functions directory. When it exists, its Functions are compiled into the bundle; when it does not, the bundle is the built site alone |
 | `site-build-env` | empty | `astro-site`: the build script's environment, one `NAME=value` a line (below) |
 | `dockerfile` | `Dockerfile` | `api-service`: the image's Dockerfile |
 | `lambda-handler` | empty | `python-service`: `module.function`, as `handler` in `infra/worker.tf`. Empty, no Lambda zip |
+| `lambda-functions` | empty | `python-service`: several functions from one package, instead of `lambda-handler` (see Several Lambda functions). The build reads only their handlers and triggers |
 | `lambda-architecture` | `x86_64` | `python-service`: as `architectures` in `infra/worker.tf` |
 | `lambda-trigger` | `sqs` | `python-service`: `sqs` or `schedule`, what invokes the function |
 | `lambda-strip` | empty | `python-service`: top-level paths left out of the zip |
@@ -493,11 +562,15 @@ thing that changes what runs.
 | Profile | Target | How |
 |---|---|---|
 | `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy). In development with no `lambda-function-name`, none: there is no development function, and the stage skips and says so |
+| `python-service` with `lambda-functions` | AWS Lambda, several functions | `lambda-deploy.yml` once for each function the environment has, each with its own role (see Several Lambda functions) |
 | `api-service` | Railway | the artifact's image pushed to GHCR as the deploy record, and the run's commit uploaded to the Railway service, which builds it from the same Dockerfile |
-| `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle |
-| `python-library`, `npm-library` | none: skipped and says why | `release` publishes them |
-| `terraform-infra` | none yet: skipped and says why | its deploy is the apply of the reviewed plan, which needs the state backend and credentials; the repository's own Terraform workflow applies until the plan is a pipeline artifact |
+| `railway-cron` | Railway, several cron services | as `api-service`, to each service in `railway-services` in turn, in production only: development has no environment and the stage skips and says so. It refuses to start inside `railway-blocked-window` |
+| `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle, with the Pages Functions the build compiled into it |
+| `python-library` | none: skipped and says why | the library's own `publish` job puts the artifact on PyPI after the pipeline (see Publishing a Python library) |
+| `npm-library` | none: skipped and says why | `release` publishes it |
+| `terraform-infra` | Terraform state, from `main` only | plan again under the lock, refuse destroys the merged pull request did not allow, apply, then apply each of `terraform-roots`; development has nothing to apply and skips (see Terraform) |
 | `shared-workflows` | none: skipped and says why | the release moves the major tag |
+| `catalog` | none: skipped and says why | the repository's own job publishes the catalog after the pipeline |
 | `python-service` without `lambda-handler` | none yet: skipped and says why | a Railway worker would deploy an image, and this profile's artifact holds none |
 
 **Environments.** `development` deploys from `dev` and takes any version,
@@ -551,6 +624,18 @@ offers on its Pro plan alone. On Pro, the service's source can become
 `image("ghcr.io/<owner>/<repo>:<environment>")` with credentials, and the
 stage would move that tag and ask for a deployment instead of uploading.
 
+**Railway cron services.** A `railway-cron` repository (db-ops) is one
+image that runs as several Railway cron services, in production alone.
+The deploy is the `api-service` one, made for each service in
+`railway-services` in turn: the image goes to GHCR, the commit is uploaded
+to each service and must report its deployment `SUCCESS` before the next,
+and only then does `production-deployed` move. A failure leaves the record
+where it was, so a re-run deploys every service again. A deploy restarts a
+service's run in progress, so with `railway-blocked-window` set (db-ops'
+drill window) the stage refuses to start inside it and says when to re-run.
+The services keep no source of their own, as an API's do, and their IaC
+stays with `railway-plan.yml` and `railway-apply.yml`.
+
 **Cloudflare Pages.** The stage uploads the site bundle with the wrangler
 locked in `tools/wrangler` (an exact version and its `package-lock.json`,
 moved by Dependabot) and installed by `.github/actions/wrangler`, as the
@@ -568,10 +653,13 @@ domains. The upload carries the commit and the message above.
 | `target` | `live` | `fake` is the self-test's stand-in: it records in the run and deploys nowhere. Consumers leave it |
 | `timeout-minutes` | `30` | How long the deploy job may run |
 | `lambda-handler`, `lambda-architecture`, `lambda-trigger`, `python-version`, `lambda-strip` | as `stages-build.yml` | `python-service`: what the zip was built for; `lambda-deploy.yml` refuses an artifact built for anything else |
+| `lambda-functions` | empty | `python-service`: several functions, each deployed with the name and role it has in this environment (see Several Lambda functions) |
 | `aws-role-arn`, `aws-region`, `lambda-function-name` | empty | `python-service`: the function for this environment, from the cog's `terraform output` |
 | `railway-service` | empty | `api-service`: the service's name in the project the token is scoped to |
 | `image-repository` | `ghcr.io/<owner>/<repo>` | `api-service`: where the image is pushed and the service pulls from; on `ghcr.io` |
-| `railway-deploy-minutes` | `15` | `api-service`: how long to wait for Railway to report the deployment healthy |
+| `railway-deploy-minutes` | `15` | `api-service`, `railway-cron`: how long to wait for Railway to report each deployment healthy |
+| `railway-services` | empty | `railway-cron`: the cron services the image runs as, whitespace-separated |
+| `railway-blocked-window`, `railway-blocked-window-reason` | empty | `railway-cron`: `<DD> <HH>-<HH>` in UTC when a deploy would stop scheduled work (db-ops' drill), as `railway-apply.yml`'s `blocked-window`; the deploy refuses to start inside it |
 | `pages-project`, `cloudflare-account-id` | empty | `astro-site`: the Pages project and its account |
 | `pages-production-branch`, `pages-development-branch` | `main`, `dev` | `astro-site`: the branch each environment uploads as |
 | `node-version` | `22` | `astro-site`: the Node wrangler runs on |
@@ -622,6 +710,112 @@ skip check reads the target's own record of the artifact (its image, its zip,
 its upload) rather than the service's version endpoint, and why `verify`
 reads that record too (see Verify stage).
 
+#### Several Lambda functions
+
+A repository that ships several Lambda functions from one package and one
+release (deejay-cog's worker, fingerprint, library and intake) names them
+in `lambda-functions` instead of `lambda-handler`, `lambda-function-name`
+and `aws-role-arn`: a JSON array, one object a function.
+
+```yaml
+      lambda-architecture: x86_64
+      aws-region: ${{ vars.AWS_REGION }}
+      lambda-functions: >-
+        [{"handler": "deejay_cog.worker.lambda_handler",
+          "function-name": "${{ vars.AWS_FUNCTION_NAME }}", "role-arn": "${{ vars.AWS_DEPLOY_ROLE_ARN }}"},
+         {"handler": "deejay_cog.intake_worker.lambda_handler", "trigger": "schedule",
+          "function-name": "${{ vars.AWS_INTAKE_FUNCTION_NAME }}", "role-arn": "${{ vars.AWS_INTAKE_DEPLOY_ROLE_ARN }}"}]
+```
+
+| Key | Meaning |
+|---|---|
+| `handler` | `module.function`, as the function's `handler` in infra. Required |
+| `trigger` | `sqs` or `schedule`, what the function's probe is (see Shared Lambda deploy). Empty: `lambda-trigger` |
+| `function-name`, `role-arn` | production's function and its CI deploy role |
+| `function-name-development` | development's function. Empty or absent: none, and development skips this function |
+| `role-arn-development` | development's deploy role. Empty or absent: `role-arn` |
+
+What the functions share stays shared: `lambda-architecture`, `python-version`,
+`lambda-strip` and `aws-region`. Each function keeps its own deploy role;
+none is widened into one for all.
+
+- **Build.** One zip serves every function, since they are one package.
+  Each handler must be at the zip's root and answer its probe in Lambda's
+  own image, as a single handler does; the import walk runs once for the
+  package. `target.json` lists every handler with its trigger, and a
+  deploy of any one of them takes the zip.
+- **Deploy.** `lambda-deploy.yml` runs once for each function the
+  environment has, as a matrix (`deploy / lambda (<function>)`), each with
+  that function's role, each reading its code checksum first and skipping
+  when it already runs the zip. A failed function is re-run on its own;
+  the others are not deployed twice. `lambdas-result` reports `deployed`
+  when any function took the zip.
+- **Verify.** Each function is asked in a job of its own until it runs
+  the zip, and the verify job records the release as verified only when
+  every one of them does; a function left behind fails the stage and raises
+  the alarm, naming the functions.
+
+The spec is read by the `lambda-functions` action, which
+`scripts/test-lambda-functions.sh` proves. A single function keeps the
+single-function inputs, unchanged.
+
+#### Terraform
+
+`terraform-infra` (infra) cuts no release: `main` is what is applied. Its
+run is the same graph, with these differences.
+
+- **`plan`**, a test stage, on every event: `terraform-prepare-commands`
+  (files the configuration reads that are not committed), then `init` and
+  `plan -lock=false -detailed-exitcode` of `terraform-dir`, with the
+  read-only role `aws-plan-role-arn`, a token of the read App
+  (`TERRAFORM_PLAN_APP_CLIENT_ID`, `TERRAFORM_PLAN_APP_PRIVATE_KEY`) as the
+  GitHub provider's `GITHUB_TOKEN`, and the read-only provider tokens in
+  `TERRAFORM_PLAN_ENV`, one `NAME=value` a line. The plan is the job
+  summary; the plan file never leaves the job, since a saved plan holds
+  sensitive values in the clear. A plan that destroys or replaces anything
+  fails unless the pull request (on a push, the one the commit came from)
+  is labelled `allow-destroy`. `test` needs it, so it gates a merge.
+- **`lint`** runs fmt and validate of `terraform-dir` and of each of
+  `terraform-roots`, then the repository's `lint-commands` (infra's
+  consistency checks against the repositories whose constants it copies).
+- **`evaluate-pre` and `release`** skip: there is no release to gate.
+- **`deploy`**, on a push to `main`, in the `production` environment: plan
+  again under the lock and apply with `aws-apply-role-arn` and the write
+  App (`TERRAFORM_APPLY_APP_*`) and `TERRAFORM_APPLY_ENV`, all three
+  secrets of the `production` environment, which the apply job alone runs
+  in. The destroy guard is applied again to the plan actually applied,
+  against the merged pull request's labels. Then
+  `terraform-apply-followup-commands` (infra files a board task for each
+  new alert subscription), whose failure only warns. Then each of
+  `terraform-roots` is planned and applied, on every run, after the root or
+  in its place when the root had nothing to apply: infra's `rulesets/`
+  reads `pipeline.yaml` from this repository's `main`, which changes with
+  no change in infra. One apply at a time, never cancelled. A push to
+  `dev` deploys nothing and says so: there is one state, and every commit
+  is planned.
+- **`verify`** skips and says so, and **`evaluate-post`** asks for the
+  repository's evaluation of the commit on `main` once it is applied (or
+  had nothing to apply) and verified.
+
+**Moving infra onto the pipeline.** infra applies the `pipeline-main`
+ruleset that would hold its own `main`, so the order keeps it able to
+apply at every step:
+
+1. Release this repository with the profile, and give infra its secrets by
+   these names: `TERRAFORM_PLAN_*` as repository secrets,
+   `TERRAFORM_APPLY_*` as `production` environment secrets.
+2. Move infra's `ci.yml` onto the pipeline with `infra` still out of
+   `on_pipeline`, so the ruleset does not yet hold it. Its first run on
+   `main` must plan, apply the root, apply `rulesets/` and evaluate. Its
+   old `terraform.yml` goes in the same change.
+3. Only then add infra to `on_pipeline` here. The next infra run on `main`
+   applies `rulesets/`, which puts infra under `pipeline-main`.
+4. If that ever leaves infra unable to merge (a required workflow that
+   cannot pass), take it back out of `on_pipeline` here, which this
+   repository's own release can do, and re-run infra's last `main` run:
+   its `rulesets/` apply releases it. The promote App remains the ruleset's
+   bypass for a release commit.
+
 ### Verify stage
 
 `stages-verify.yml` is the `verify` stage: after `deploy`, it asks the
@@ -639,10 +833,12 @@ release to the exact artifact, and then asks the running target itself:
 | Target | Verified when | What it rules out |
 |---|---|---|
 | Railway (`api-service`) | the GHCR deploy record `<environment>-deployed` holds the image pushed for this version (the deploy stage moves it only after Railway reports that deployment healthy), and then, at `url`, `/health` answers `{"status": "ok"}` and `/version` reports one of: the release, the build's version, or what the build declares (the build's version without its `+g` part) | a record left on another image; a service down or unhealthy at its public address; an older build still answering (in production, the previous deploy reports the previous release) |
-| Lambda (`python-service`) | `get-function-configuration` reports the function `Active`, its `LastUpdateStatus` `Successful`, and its `CodeSha256` that of the artifact's zip | an update still in progress or failed; any other code |
+| Railway cron services (`railway-cron`) | the GHCR deploy record `production-deployed` holds the image pushed for this version. The deploy stage moved it only after every service reported its deployment healthy; a cron service has no endpoint to ask | a record left on another image |
+| Lambda (`python-service`) | `get-function-configuration` reports the function `Active`, its `LastUpdateStatus` `Successful`, and its `CodeSha256` that of the artifact's zip. With `lambda-functions`, every function the environment has, each asked in a job of its own with its own role; the stage's record is verified only when all of them are | an update still in progress or failed; any other code; one function left behind |
 | Cloudflare Pages (`astro-site`) | the site at `url` answers, and the deployment Pages serves in the environment carries `pipeline-deploy version=<this version> artifact=<this digest>` | a site that does not answer; a Git build or another upload being served |
-| PyPI (`python-library`), npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
-| `terraform-infra`, `shared-workflows` | nothing: the stage skips and says why | |
+| npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
+| PyPI (`python-library`) | nothing: the stage skips and says why. The library's `publish` job runs after the pipeline and waits until PyPI serves the release before it passes | |
+| `terraform-infra`, `shared-workflows`, `catalog` | nothing: the stage skips and says why | |
 
 In production the build declares the release, so the service check there
 accepts the release alone. `/health` is polled because it is the
@@ -732,6 +928,77 @@ OIDC role), whatever its profile. In `pipeline.yml`:
 
 `evaluate-post` needs `verify` and runs only when it reports `verified`
 `true` (or `skipped`); see Evaluation stages.
+
+### Publishing a Python library
+
+A `python-library` is deployed by publishing its release to PyPI, and that
+one step cannot be a job of `pipeline.yml`. PyPI publishes by trusted
+publishing: a publisher on PyPI names the repository, the workflow file and
+the environment, and PyPI checks the workflow against the OIDC token's
+`job_workflow_ref`, the file that defines the job. A job in `pipeline.yml`
+is defined in this repository, so PyPI refuses it, whatever the caller. So
+the library's `ci.yml` has one job beside `pipeline`, and the
+`pypi-publish` action is everything it does:
+
+```yaml
+  publish:
+    needs: pipeline
+    if: needs.pipeline.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: publish-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: mini-app-polis/.github/.github/actions/pypi-publish@v3
+        with:
+          artifact-name: ${{ needs.pipeline.outputs.artifact-name }}
+          artifact-digest: ${{ needs.pipeline.outputs.artifact-digest }}
+          version: ${{ needs.pipeline.outputs.version }}
+          app-client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
+          app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+```
+
+It runs on `main` once `release` has published, in the same run. The
+action:
+
+1. asks PyPI, with the job's OIDC token, whether it would accept a publish
+   from this job, and fails with PyPI's reason if not, before anything is
+   sent;
+2. takes the build's artifact from the run by digest, and refuses it
+   unless `dist/` holds one wheel and one sdist of the release's version
+   (the build wrote the release's version, see Build stage, "Version");
+3. reads what PyPI has of the release. When PyPI has these files with
+   these bytes, nothing is sent; when it has some of them (a publish that
+   stopped partway), the rest are sent; when it has the version with other
+   bytes, the job fails, since PyPI never replaces a file and the release
+   cannot be published again;
+4. publishes with `uv publish --trusted-publishing always` and the
+   fleet's uv, skipping any file PyPI already has;
+5. waits until PyPI serves the release with these files (its CDN can lag
+   the upload by minutes), which is this profile's verify;
+6. sends `commons-released` to this repository as the promote App, so
+   `commons-update.yml` re-locks the fleet onto the release. It is sent
+   whether this run published or PyPI already had the files, so a re-run
+   after a failed notice sends it, and a second notice changes nothing.
+
+Re-running the job is safe at every step. The decisions are `pypi.sh`
+beside the action, which `scripts/test-pypi-publish.sh` proves against a
+stand-in PyPI. With `mode: check` the action makes only the token
+exchange: a job the pipeline needs can run it on `main` so a publisher
+that does not match stops the run before a version number is spent.
+
+**On PyPI**, each package's trusted publisher is the repository, the
+workflow `ci.yml` and the environment `production` (or no environment).
+The repository needs the `production` environment, with `main` as its only
+deployment branch, as every repository on the pipeline has. The library's
+`.releaserc.json` then neither builds nor publishes: no `publishCmd`, and
+no `verifyConditionsCmd` that exchanges a token, since `release` runs in
+`pipeline.yml`, which PyPI does not trust.
 
 ### Evaluation stages
 
@@ -1017,8 +1284,8 @@ reports holds a pull request open for good.
   them the fixtures take every branch a stage has: `api-service` has an
   integration test that needs the Postgres service container and fails
   without it, `npm-library` has `lint` and `test` scripts and `astro-site`
-  has neither, `python-service` and `python-library` have no integration
-  tests. The `build` job runs `stages-build.yml` twice against each fixture
+  has neither but has a Pages Function, `python-service` and
+  `python-library` have no integration tests. The `build` job runs `stages-build.yml` twice against each fixture
   and takes the artifact by digest with `fetch-artifact`
   (`self-test-build.yml`), and `artifact-digest check` runs
   `scripts/test-artifact-digest.sh`, which plants a digest mismatch and
@@ -1030,7 +1297,14 @@ reports holds a pull request open for good.
   must verify in each environment, twice in production, and, with the
   stand-in serving another version, time out, fail its job, post to the
   stand-in Discord and record the release as not verified. `verify decision
-  check` runs `scripts/test-verify-decision.sh`. `release version check`
+  check` runs `scripts/test-verify-decision.sh`. `pypi publish check` runs
+  `scripts/test-pypi-publish.sh`. `pages functions check` runs
+  `scripts/test-pages-functions.sh`, `lambda functions check` runs
+  `scripts/test-lambda-functions.sh`, `several functions check` builds
+  `fixtures/python-service-multi` with two functions and requires one zip
+  serving both, and `static site check` builds
+  `fixtures/astro-site-static`, an astro-site with no Functions, and
+  requires its artifact to be the built site alone. `release version check`
   runs `scripts/test-release-version.sh`. The `fixture` job runs the release stage twice on one commit,
   re-runs it after each way it can stop partway, and, for the Python fixtures, the local `python-checks` action with
   every check in one job as `python-test.yml` runs it (not
@@ -1044,7 +1318,9 @@ reports holds a pull request open for good.
   evaluation that never finishes; `evaluate-post` must ask for a release
   wired from release outputs, and skip without asking when nothing was
   published. `evaluate decision check` runs
-  `scripts/test-evaluate-decision.sh`. Every stage in the stage graph now
+  `scripts/test-evaluate-decision.sh`. `plan` runs against the
+  `terraform-infra` fixture for real, since it declares no provider and no
+  backend: a plan of it needs no credential and changes nothing. Every stage in the stage graph now
   runs against the fixtures, so there is no `not run yet` job; a stage
   added before it can run here brings one back.
 - **No side effects.** A fixture never publishes a package, tags a fleet
@@ -1053,9 +1329,11 @@ reports holds a pull request open for good.
   repository beside it, with a `.releaserc.json` that lists no publishing
   plugin. Python fixtures carry the `Private :: Do Not Upload` classifier
   and Node fixtures are `private`, so a registry refuses them even if
-  something tried. No fixture names a contract suite, so `contract`, which
-  calls the development API, skips against every one, and a fixture needs
-  no secret and reaches no network beyond package and container registries.
+  something tried. No fixture names the shared contract suite, so `contract`
+  calls the development API against none of them; the `terraform-infra`
+  fixture names a repository suite that takes no key and whose commands
+  reach no API, so a fixture still needs no secret and reaches no network
+  beyond package and container registries.
   The build stage uploads only to the run, and the `api-service` image is
   saved to a tarball, never pushed. The deploy stage runs with
   `target: fake`: it takes the artifact by digest and makes every decision a
@@ -1137,7 +1415,7 @@ that calls it:
     strategy:
       fail-fast: false
       matrix:
-        profile: [python-service, api-service, python-library, astro-site, npm-library, terraform-infra, shared-workflows]
+        profile: [python-service, api-service, railway-cron, python-library, astro-site, npm-library, catalog, terraform-infra, shared-workflows]
     uses: ./.github/workflows/pipeline.yml
     with:
       profile: ${{ matrix.profile }}
@@ -1741,6 +2019,10 @@ nothing). A caller of `release.yml` does the same in a job that needs the
 release job and runs `if: needs.release.outputs.published == 'true'`,
 checking out `needs.release.outputs.tag`.
 
+A `python-library` on the pipeline does not publish from its release at
+all: its `publish` job runs the `pypi-publish` action after `pipeline`,
+which does all of this for it (see Publishing a Python library).
+
 ### Inputs
 
 | Input | Default | Meaning |
@@ -1801,6 +2083,7 @@ sweep) `needs: deploy`.
 | `version` | empty | The version being deployed, for the summary and the deploy decision |
 | `environment` | empty | The GitHub Environment the job runs in; the deploy stage passes `production` for a production deploy |
 | `skip-if-deployed` | `false` | Read the function's CodeSha256 first and skip when it is already this zip. The deploy stage sets it |
+| `result-name` | empty | Also keep `{function, deployed, version}` in the run as an artifact of this name: the deploy stage reads each function's when it deploys several (see Several Lambda functions) |
 
 Its outputs are `deployed-version` and `deployed`, as the deploy stage's.
 

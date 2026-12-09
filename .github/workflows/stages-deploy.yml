@@ -3,17 +3,30 @@
 # that version (README, "Deploy stage").
 #
 #   python-service   the Lambda zip, through lambda-deploy.yml; nothing in
-#                    development when there is no development function
+#                    development when there is no development function.
+#                    With lambda-functions, the one zip to each function,
+#                    one lambda-deploy.yml job per function, each with its
+#                    own role, re-runnable on its own
 #   api-service      the commit, uploaded to the Railway service, which builds
 #                    it from the Dockerfile; the artifact's image goes to GHCR
 #                    as the record of what the service runs
+#   railway-cron     the same, to each of the repository's Railway cron
+#                    services, in production only (there is no development
+#                    environment), never inside its blocked window
 #   astro-site       the site bundle, uploaded to Cloudflare Pages with the
-#                    pipeline's locked wrangler
-#   python-library,  nothing: release publishes them, and says so
-#   npm-library
-#   terraform-infra  nothing yet: its deploy is the apply of the reviewed
-#                    plan, which needs the state backend and credentials;
-#                    infra's own terraform.yml applies until then
+#                    pipeline's locked wrangler, with the Pages Functions the
+#                    build compiled into it (_worker.js) when it has any
+#   python-library   nothing, and says so: the library's own publish job
+#                    puts the artifact on PyPI after the pipeline, with the
+#                    pypi-publish action, because PyPI's trusted publishing
+#                    accepts only a job the library's own workflow defines
+#   npm-library      nothing: release publishes it, and says so
+#   terraform-infra  in production, from main: plan again under the lock,
+#                    refuse destroys the pull request did not allow, apply,
+#                    then apply each further root (infra's rulesets/) on
+#                    every run, since what it holds is read from outside the
+#                    repository. Development has no state of its own: the
+#                    test stages plan every commit, and main is applied
 #   shared-workflows nothing: the release moves the major tag
 #
 # A profile with nothing to deploy still runs the stage, which says why in
@@ -48,6 +61,7 @@
 #         contents: read
 #         id-token: write
 #         packages: write
+#         pull-requests: read
 #       uses: mini-app-polis/.github/.github/workflows/stages-deploy.yml@v3
 #       with:
 #         profile: api-service
@@ -59,9 +73,11 @@
 #       secrets:
 #         railway-token: ${{ secrets.RAILWAY_TOKEN }}
 #
-# The caller grants id-token: write and packages: write whatever its
-# profile: GitHub checks a reusable workflow's permissions before any job's
-# `if`, and the Lambda deploy needs the one, the image push the other.
+# The caller grants id-token: write, packages: write and pull-requests: read
+# whatever its profile: GitHub checks a reusable workflow's permissions
+# before any job's `if`, and the Lambda deploy and the Terraform apply need
+# the first, the image push the second, the apply's allow-destroy check the
+# third.
 #
 # The actions are named with `$/`, which resolves to this repository at the
 # commit of this file, so a caller pinned to a tag gets every part of the
@@ -104,6 +120,10 @@ on:
         description: "python-service: module.function, as infra/worker.tf's `handler`. Empty: the service has no Lambda, and nothing is deployed."
         type: string
         default: ""
+      lambda-functions:
+        description: "python-service: several Lambda functions from one zip, a JSON array (README, \"Several Lambda functions\"). Each is deployed with its own role and name for this environment. Instead of lambda-handler, aws-role-arn and lambda-function-name."
+        type: string
+        default: ""
       lambda-architecture:
         description: "python-service: x86_64 | arm64, as infra/worker.tf's `architectures`."
         type: string
@@ -141,9 +161,21 @@ on:
         type: string
         default: ""
       railway-deploy-minutes:
-        description: "api-service: how long to wait for Railway to report the deployment healthy."
+        description: "api-service, railway-cron: how long to wait for Railway to report each deployment healthy."
         type: number
         default: 15
+      railway-services:
+        description: "railway-cron: the Railway cron services the image runs as, whitespace-separated, in the project the production token is scoped to. Each is deployed, one after another."
+        type: string
+        default: ""
+      railway-blocked-window:
+        description: "railway-cron: `<day-of-month> <first-hour>-<last-hour>` in UTC when a deploy would interrupt scheduled work (a running drill), as railway-apply.yml's blocked-window. The deploy refuses to start inside it. Empty blocks nothing."
+        type: string
+        default: ""
+      railway-blocked-window-reason:
+        description: "railway-cron: what the blocked window protects, printed when the deploy refuses."
+        type: string
+        default: "a redeploy now would interrupt scheduled work"
       pages-project:
         description: "astro-site: the Cloudflare Pages project."
         type: string
@@ -164,7 +196,40 @@ on:
         description: "astro-site: the Node release line wrangler runs on."
         type: string
         default: "22"
+      terraform-dir:
+        description: "terraform-infra: the Terraform root to apply."
+        type: string
+        default: ""
+      terraform-version:
+        description: "terraform-infra: the Terraform the apply runs."
+        type: string
+        default: "1.16.2"
+      terraform-roots:
+        description: "terraform-infra: further roots, whitespace-separated, applied after terraform-dir on every production run (infra's rulesets/)."
+        type: string
+        default: ""
+      terraform-prepare-commands:
+        description: "terraform-infra: shell commands run from the checkout before init, for files the configuration reads that are not committed."
+        type: string
+        default: ""
+      terraform-apply-followup-commands:
+        description: "terraform-infra: shell commands run after a successful apply of terraform-dir, with TF_PLAN_JSON and TF_STATE_JSON naming the applied plan and the state as JSON. A failure warns and never fails the deploy."
+        type: string
+        default: ""
+      aws-apply-role-arn:
+        description: "terraform-infra: the role the apply assumes by OIDC; it trusts the repository's production environment. Empty: no AWS credentials."
+        type: string
+        default: ""
     secrets:
+      TERRAFORM_APPLY_ENV:
+        description: "terraform-infra: the apply's provider credentials, one NAME=value a line (CLOUDFLARE_API_TOKEN=..., DOPPLER_TOKEN=...). Kept as a secret of the repository's `production` environment, which the apply job runs in, so no other job can read it."
+        required: false
+      TERRAFORM_APPLY_APP_CLIENT_ID:
+        description: "terraform-infra: the GitHub App the apply mints a token from for the GitHub provider; a `production` environment secret."
+        required: false
+      TERRAFORM_APPLY_APP_PRIVATE_KEY:
+        description: "terraform-infra: that App's private key; a `production` environment secret."
+        required: false
       railway-token:
         description: "api-service: a Railway project token scoped to this environment. Never an account or workspace token."
         required: false
@@ -174,10 +239,10 @@ on:
     outputs:
       deployed-version:
         description: "The version the target runs after this stage, deployed now or already there; empty when the profile deploys nothing."
-        value: ${{ jobs.deploy.outputs.deployed-version || jobs.lambda.outputs.deployed-version }}
+        value: ${{ jobs.deploy.outputs.deployed-version || jobs.lambda.outputs.deployed-version || jobs.lambdas-result.outputs.deployed-version || jobs.terraform.outputs.deployed-version }}
       deployed:
         description: "\"true\" when this run changed the target, \"false\" when it skipped or the profile deploys nothing."
-        value: ${{ jobs.deploy.outputs.deployed || jobs.lambda.outputs.deployed }}
+        value: ${{ jobs.deploy.outputs.deployed || jobs.lambda.outputs.deployed || jobs.lambdas-result.outputs.deployed || jobs.terraform.outputs.deployed }}
 
 permissions:
   contents: read
@@ -199,7 +264,21 @@ jobs:
       reason: ${{ steps.kind.outputs.reason }}
       route: ${{ steps.kind.outputs.route }}
       github-environment: ${{ steps.kind.outputs.github-environment }}
+      functions: ${{ steps.functions.outputs.functions }}
     steps:
+      # Several functions: which of them this environment has, each with its
+      # name and role. Fails here, before anything is fetched, on a spec that
+      # names no function or role.
+      - name: The functions to deploy to
+        id: functions
+        if: inputs.profile == 'python-service' && inputs.lambda-functions != ''
+        uses: $/.github/actions/lambda-functions
+        with:
+          spec: ${{ inputs.lambda-functions }}
+          lambda-handler: ${{ inputs.lambda-handler }}
+          lambda-trigger: ${{ inputs.lambda-trigger }}
+          environment: ${{ inputs.environment }}
+
       - name: Decide the target
         id: kind
         env:
@@ -207,12 +286,15 @@ jobs:
           ENVIRONMENT: ${{ inputs.environment }}
           TARGET: ${{ inputs.target }}
           HANDLER: ${{ inputs.lambda-handler }}
+          SPEC: ${{ inputs.lambda-functions }}
+          FUNCTION_COUNT: ${{ steps.functions.outputs.count }}
           ARTIFACT_NAME: ${{ inputs.artifact-name }}
           ARTIFACT_DIGEST: ${{ inputs.artifact-digest }}
           ROLE: ${{ inputs.aws-role-arn }}
           REGION: ${{ inputs.aws-region }}
           FUNCTION: ${{ inputs.lambda-function-name }}
           RAILWAY_SERVICE: ${{ inputs.railway-service }}
+          RAILWAY_SERVICES: ${{ inputs.railway-services }}
           PAGES_PROJECT: ${{ inputs.pages-project }}
           CF_ACCOUNT: ${{ inputs.cloudflare-account-id }}
         run: |
@@ -220,7 +302,13 @@ jobs:
           reason=""
           case "${PROFILE}" in
             python-service)
-              if [ -z "${HANDLER}" ]; then
+              if [ -n "${SPEC}" ]; then
+                if [ "${TARGET}" = live ] && [ "${FUNCTION_COUNT}" = 0 ]; then
+                  kind=none
+                  reason="No function in lambda-functions has a function-name-development: there is nothing to deploy to development. Production deploys from main."
+                else kind=lambda
+                fi
+              elif [ -z "${HANDLER}" ]; then
                 kind=none
                 reason="No lambda-handler: this python-service has no Lambda, and its artifact holds no image for a Railway service, so the stage has nothing it can deploy."
               elif [ "${TARGET}" = live ] && [ "${ENVIRONMENT}" = development ] && [ -z "${FUNCTION}" ]; then
@@ -229,22 +317,40 @@ jobs:
               else kind=lambda
               fi ;;
             api-service) kind=railway ;;
+            railway-cron)
+              if [ "${ENVIRONMENT}" = development ]; then
+                kind=none
+                reason="A railway-cron repository runs in production only: there is no development environment to deploy to. Production deploys from main."
+              else kind=railway
+              fi ;;
             astro-site) kind=pages ;;
-            python-library|npm-library)
+            python-library)
               kind=none
-              reason="A library is published to its registry by the release stage, which also tells the fleet a release is out. There is nothing to deploy." ;;
+              reason="A Python library is published to PyPI after the pipeline, by the repository's own publish job and the pypi-publish action: PyPI's trusted publishing accepts only a job that the library's own workflow defines, not one in this shared workflow. That job also tells the fleet the release is out (README, \"Publishing a Python library\")." ;;
+            npm-library)
+              kind=none
+              reason="An npm library is published to its registry by the release stage. There is nothing to deploy." ;;
             terraform-infra)
-              kind=none
-              reason="This profile's deploy is the apply of the reviewed plan, which needs the state backend and the providers' credentials. Until the plan is a pipeline artifact, the repository's own Terraform workflow applies it." ;;
+              if [ "${ENVIRONMENT}" = development ]; then
+                kind=none
+                reason="Terraform has one state, production's: every commit is planned in the test stages, and main is applied. There is nothing to apply to development."
+              elif [ "${TARGET}" = fake ]; then
+                kind=none
+                reason="The self-test's stand-in does not apply Terraform: an apply needs the state backend and the providers' credentials. The plan the test stages make of the fixture is its proof."
+              else kind=terraform
+              fi ;;
             shared-workflows)
               kind=none
               reason="This profile has no deploy: its release moves the major tag, and callers run the workflows from that tag." ;;
+            catalog)
+              kind=none
+              reason="A catalog is published by the repository's own job after the pipeline, from the release tag, once release has published (README, \"Profiles\"). There is nothing for this stage to deploy." ;;
             *)
               echo "::error::Unknown profile '${PROFILE}'. The profiles are listed in the README, under \"Profiles\"."
               exit 1 ;;
           esac
 
-          if [ "${kind}" != none ]; then
+          if [ "${kind}" != none ] && [ "${kind}" != terraform ]; then
             if [ -z "${ARTIFACT_NAME}" ] || [ -z "${ARTIFACT_DIGEST}" ]; then
               echo "::error::${PROFILE} deploys the build's artifact: pass the build stage's artifact-name and artifact-digest."
               exit 1
@@ -252,8 +358,19 @@ jobs:
             if [ "${TARGET}" = live ]; then
               missing=""
               case "${kind}" in
-                lambda) [ -n "${ROLE}" ] && [ -n "${REGION}" ] && [ -n "${FUNCTION}" ] || missing="aws-role-arn, aws-region and lambda-function-name" ;;
-                railway) [ -n "${RAILWAY_SERVICE}" ] || missing="railway-service" ;;
+                lambda)
+                  if [ -n "${SPEC}" ]; then
+                    # Each function's name and role were checked above.
+                    [ -n "${REGION}" ] || missing="aws-region"
+                  else
+                    [ -n "${ROLE}" ] && [ -n "${REGION}" ] && [ -n "${FUNCTION}" ] || missing="aws-role-arn, aws-region and lambda-function-name"
+                  fi ;;
+                railway)
+                  if [ "${PROFILE}" = railway-cron ]; then
+                    [ -n "${RAILWAY_SERVICES//[[:space:]]/}" ] || missing="railway-services"
+                  else
+                    [ -n "${RAILWAY_SERVICE}" ] || missing="railway-service"
+                  fi ;;
                 pages) [ -n "${PAGES_PROJECT}" ] && [ -n "${CF_ACCOUNT}" ] || missing="pages-project and cloudflare-account-id" ;;
               esac
               if [ -n "${missing}" ]; then
@@ -266,7 +383,10 @@ jobs:
           # The Lambda deploy is its own reusable workflow; everything else,
           # the stand-in and the skips included, is the deploy job.
           route=deploy
-          if [ "${kind}" = lambda ] && [ "${TARGET}" = live ]; then route=lambda; fi
+          if [ "${kind}" = lambda ] && [ "${TARGET}" = live ]; then
+            if [ -n "${SPEC}" ]; then route=lambdas; else route=lambda; fi
+          fi
+          if [ "${kind}" = terraform ]; then route=terraform; fi
           # Only a live production deploy waits on the production
           # environment; a skip, or the stand-in, has nothing to protect.
           github_environment=""
@@ -280,9 +400,15 @@ jobs:
             echo "github-environment=${github_environment}"
           } >> "$GITHUB_OUTPUT"
           echo "${PROFILE} to ${ENVIRONMENT}: ${kind} (${TARGET}), via the ${route} job"
+          # Terraform cuts no release, so the guard on its version does not
+          # apply: it applies main, and nothing else.
+          if [ "${kind}" = terraform ] && [ "${GITHUB_REF}" != refs/heads/main ]; then
+            echo "::error::Terraform applies from main only; this run is on '${GITHUB_REF}'."
+            exit 1
+          fi
 
       - name: May this run deploy to the environment
-        if: steps.kind.outputs.kind != 'none'
+        if: steps.kind.outputs.kind != 'none' && steps.kind.outputs.kind != 'terraform'
         uses: $/.github/actions/deploy-decision
         with:
           mode: guard
@@ -380,6 +506,13 @@ jobs:
               rm -rf "${site}"
               mkdir -p "${site}"
               tar -xzf "${bundle}" -C "${site}"
+              # Functions travel in the bundle, compiled by the build stage:
+              # the upload of the directory carries them.
+              if [ -f "${site}/_worker.js/index.js" ] && [ -f "${site}/_routes.json" ]; then
+                echo "The upload carries Pages Functions (_worker.js), serving $(jq -r '.include | join(" ")' "${site}/_routes.json")."
+              else
+                echo "The upload carries no Pages Functions: the site is static."
+              fi
               # Pages records the commit message given at upload; the
               # artifact's digest goes there with the version.
               id="${ARTIFACT_DIGEST}"
@@ -613,6 +746,28 @@ jobs:
           version: ${{ inputs.version }}
           working-directory: railway-source
 
+      # A deploy redeploys every service, which stops a run in progress: a
+      # drill would be cut off before it deletes its forks. Checked when the
+      # deploy is about to start, after any wait for the environment.
+      - name: "Railway: outside the blocked window"
+        if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true' && inputs.railway-blocked-window != ''
+        env:
+          WINDOW: ${{ inputs.railway-blocked-window }}
+          REASON: ${{ inputs.railway-blocked-window-reason }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${WINDOW}" =~ ^([0-9]{2})\ ([0-9]{2})-([0-9]{2})$ ]]; then
+            echo "::error::railway-blocked-window '${WINDOW}' is not '<DD> <HH>-<HH>'."
+            exit 1
+          fi
+          day=$((10#${BASH_REMATCH[1]})) first=$((10#${BASH_REMATCH[2]})) last=$((10#${BASH_REMATCH[3]}))
+          now_day=$((10#$(date -u +%d))) now_hour=$((10#$(date -u +%H)))
+          if [ "${now_day}" -eq "${day}" ] && [ "${now_hour}" -ge "${first}" ] && [ "${now_hour}" -le "${last}" ]; then
+            echo "::error::Inside the blocked window (${WINDOW} UTC): ${REASON}. Nothing was deployed; re-run this job after $(printf '%02d' $((last + 1))):00 UTC."
+            exit 1
+          fi
+          echo "Outside the blocked window (${WINDOW} UTC)."
+
       - name: "Railway: install the pinned CLI"
         id: railway-cli
         if: steps.image.outputs.repo != '' && steps.decide.outputs.deploy == 'true'
@@ -632,7 +787,7 @@ jobs:
         env:
           RAILWAY_TOKEN: ${{ secrets.railway-token }}
           RAILWAY: ${{ steps.railway-cli.outputs.bin }}
-          SERVICE: ${{ inputs.railway-service }}
+          SERVICES: ${{ inputs.profile == 'railway-cron' && inputs.railway-services || inputs.railway-service }}
           WAIT_MINUTES: ${{ inputs.railway-deploy-minutes }}
         run: |
           set -euo pipefail
@@ -659,46 +814,55 @@ jobs:
           environment="$(jq -r '.data.projectToken.environmentId' <<< "${ids}")"
           services="$(gql 'query($id: String!) { project(id: $id) { services { edges { node { id name } } } } }' \
             "$(jq -cn --arg id "${project}" '{id: $id}')")"
-          service="$(jq -r --arg n "${SERVICE}" '.data.project.services.edges[].node | select(.name == $n) | .id' <<< "${services}")"
-          if [ -z "${service}" ]; then
-            echo "::error::No service named '${SERVICE}' in the project this token is scoped to."
-            exit 1
-          fi
-          gql 'mutation($i: VariableUpsertInput!) { variableUpsert(input: $i) }' \
-            "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" --arg v "${GITHUB_SHA}" \
-              '{i: {projectId: $p, environmentId: $e, serviceId: $s, name: "SOURCE_COMMIT", value: $v, skipDeploys: true}}')" > /dev/null
-          # A little before now, against the two clocks' skew.
-          started=$(( $(date +%s) - 30 ))
-          "${RAILWAY}" up --detach --service "${SERVICE}" --message "pipeline-deploy version=${VERSION} artifact=${ARTIFACT_DIGEST}"
-          deployment=""
-          for _ in $(seq 1 20); do
-            deployment="$(gql 'query($i: DeploymentListInput!) { deployments(first: 5, input: $i) { edges { node { id createdAt } } } }' \
-              "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" '{i: {projectId: $p, environmentId: $e, serviceId: $s}}')" \
-              | jq -r --argjson t "${started}" '[.data.deployments.edges[].node | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $t)] | sort_by(.createdAt) | last | .id // empty')"
-            [ -n "${deployment}" ] && break
-            sleep 3
-          done
-          if [ -z "${deployment}" ]; then
-            echo "::error::Railway took the upload but shows no deployment of ${SERVICE} created since the upload."
-            exit 1
-          fi
-          echo "Railway deployment ${deployment} of ${SERVICE}"
-          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-          while :; do
-            status="$(gql 'query($id: String!) { deployment(id: $id) { status } }' \
-              "$(jq -cn --arg id "${deployment}" '{id: $id}')" | jq -r '.data.deployment.status')"
-            echo "$(date -u +%H:%M:%S) ${status}"
-            case "${status}" in
-              SUCCESS) break ;;
-              FAILED|CRASHED|REMOVED|SKIPPED|NEEDS_APPROVAL)
-                echo "::error::Railway deployment ${deployment} ended ${status}; the record of what the service runs is unchanged, so a re-run deploys again."
-                exit 1 ;;
-            esac
-            if [ "$(date +%s)" -ge "${deadline}" ]; then
-              echo "::error::Railway deployment ${deployment} was not healthy after ${WAIT_MINUTES} minutes (last ${status})."
+          # One service after another: each is uploaded and must report
+          # healthy before the next, so a failure stops the deploy with the
+          # record unmoved, and a re-run deploys them all again.
+          deploy_service() {
+            local SERVICE="$1" service started deployment deadline status
+            service="$(jq -r --arg n "${SERVICE}" '.data.project.services.edges[].node | select(.name == $n) | .id' <<< "${services}")"
+            if [ -z "${service}" ]; then
+              echo "::error::No service named '${SERVICE}' in the project this token is scoped to."
               exit 1
             fi
-            sleep 15
+            gql 'mutation($i: VariableUpsertInput!) { variableUpsert(input: $i) }' \
+              "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" --arg v "${GITHUB_SHA}" \
+                '{i: {projectId: $p, environmentId: $e, serviceId: $s, name: "SOURCE_COMMIT", value: $v, skipDeploys: true}}')" > /dev/null
+            # A little before now, against the two clocks' skew.
+            started=$(( $(date +%s) - 30 ))
+            "${RAILWAY}" up --detach --service "${SERVICE}" --message "pipeline-deploy version=${VERSION} artifact=${ARTIFACT_DIGEST}"
+            deployment=""
+            for _ in $(seq 1 20); do
+              deployment="$(gql 'query($i: DeploymentListInput!) { deployments(first: 5, input: $i) { edges { node { id createdAt } } } }' \
+                "$(jq -cn --arg p "${project}" --arg e "${environment}" --arg s "${service}" '{i: {projectId: $p, environmentId: $e, serviceId: $s}}')" \
+                | jq -r --argjson t "${started}" '[.data.deployments.edges[].node | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $t)] | sort_by(.createdAt) | last | .id // empty')"
+              [ -n "${deployment}" ] && break
+              sleep 3
+            done
+            if [ -z "${deployment}" ]; then
+              echo "::error::Railway took the upload but shows no deployment of ${SERVICE} created since the upload."
+              exit 1
+            fi
+            echo "Railway deployment ${deployment} of ${SERVICE}"
+            deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+            while :; do
+              status="$(gql 'query($id: String!) { deployment(id: $id) { status } }' \
+                "$(jq -cn --arg id "${deployment}" '{id: $id}')" | jq -r '.data.deployment.status')"
+              echo "$(date -u +%H:%M:%S) ${status}"
+              case "${status}" in
+                SUCCESS) break ;;
+                FAILED|CRASHED|REMOVED|SKIPPED|NEEDS_APPROVAL)
+                  echo "::error::Railway deployment ${deployment} ended ${status}; the record of what the service runs is unchanged, so a re-run deploys again."
+                  exit 1 ;;
+              esac
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "::error::Railway deployment ${deployment} was not healthy after ${WAIT_MINUTES} minutes (last ${status})."
+                exit 1
+              fi
+              sleep 15
+            done
+          }
+          for name in ${SERVICES}; do
+            deploy_service "${name}"
           done
 
       - name: "Railway: record what the service runs"
@@ -806,3 +970,266 @@ jobs:
       version: ${{ inputs.version }}
       environment: ${{ needs.plan.outputs.github-environment }}
       skip-if-deployed: true
+
+  # Several AWS Lambda functions (python-service with lambda-functions): the
+  # one zip to each function this environment has, one job per function,
+  # each with that function's own deploy role, each reading the function's
+  # code checksum first and skipping when it already runs the zip. A failed
+  # function is re-run on its own ("Re-run failed jobs"); the others, which
+  # already run the zip, are not deployed twice.
+  lambdas:
+    needs: plan
+    if: needs.plan.outputs.route == 'lambdas'
+    name: lambda (${{ matrix.function.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        function: ${{ fromJSON(needs.plan.outputs.functions) }}
+    permissions:
+      id-token: write
+      contents: read
+    uses: $/.github/workflows/lambda-deploy.yml
+    with:
+      artifact-name: ${{ inputs.artifact-name }}
+      artifact-digest: ${{ inputs.artifact-digest }}
+      handler: ${{ matrix.function.handler }}
+      architecture: ${{ inputs.lambda-architecture }}
+      trigger: ${{ matrix.function.trigger }}
+      python-version: ${{ inputs.python-version }}
+      strip: ${{ inputs.lambda-strip }}
+      role-arn: ${{ matrix.function.role }}
+      region: ${{ inputs.aws-region }}
+      function-name: ${{ matrix.function.name }}
+      version: ${{ inputs.version }}
+      environment: ${{ needs.plan.outputs.github-environment }}
+      skip-if-deployed: true
+      result-name: lambda-deployed-${{ inputs.environment }}-${{ matrix.function.name }}
+
+  # The stage's result over every function: deployed when any of them took
+  # the zip, and the version when every one of them runs it.
+  lambdas-result:
+    needs: [plan, lambdas]
+    if: always() && needs.plan.outputs.route == 'lambdas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      deployed-version: ${{ steps.result.outputs.deployed-version }}
+      deployed: ${{ steps.result.outputs.deployed }}
+    steps:
+      - name: Take each function's result
+        if: needs.lambdas.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lambda-deployed-${{ inputs.environment }}-*
+          path: ${{ runner.temp }}/lambda-results
+
+      - name: Every function's result
+        id: result
+        env:
+          LAMBDAS: ${{ needs.lambdas.result }}
+          FUNCTIONS: ${{ needs.plan.outputs.functions }}
+          VERSION: ${{ inputs.version }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DIR: ${{ runner.temp }}/lambda-results
+        run: |
+          set -euo pipefail
+          if [ "${LAMBDAS}" != success ]; then
+            echo "deployed-version=" >> "$GITHUB_OUTPUT"
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            echo "::error title=deploy failed (${ENVIRONMENT})::Not every function was deployed (${LAMBDAS}); re-run the failed function's job."
+            exit 1
+          fi
+          results="$(find "${DIR}" -name result.json -exec cat {} + | jq -s -c '.')"
+          wanted="$(jq -c '[.[].name] | sort' <<< "${FUNCTIONS}")"
+          got="$(jq -c --arg v "${VERSION}" '[.[] | select(.version == $v) | .function] | sort' <<< "${results}")"
+          if [ "${got}" != "${wanted}" ]; then
+            echo "::error::The functions report ${got} at ${VERSION}; this environment has ${wanted}."
+            exit 1
+          fi
+          deployed="$(jq -r 'any(.[]; .deployed) | tostring' <<< "${results}")"
+          echo "deployed-version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "deployed=${deployed}" >> "$GITHUB_OUTPUT"
+          {
+            printf '### deploy: %s functions to %s\n\n' "$(jq length <<< "${results}")" "${ENVIRONMENT}"
+            echo "| Function | Version | Uploaded |"
+            echo "|---|---|---|"
+            jq -r '.[] | "| \(.function) | `\(.version)` | \(.deployed) |"' <<< "${results}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # terraform-infra (production, from main): plan again under the lock, and
+  # apply. The merge is the approval: main takes a change only by pull
+  # request, whose plan the test stages made. Planned again here rather than
+  # applying that plan, since a plan file never leaves its job (it holds
+  # sensitive values in the clear); if anything changed since, this plan
+  # shows it. Destroys and replacements are refused unless the pull request
+  # this commit came from is labelled allow-destroy. Then each further root
+  # is applied, on every run, after the first or in its place when it had
+  # nothing to apply: infra's rulesets/ reads .github's pipeline.yaml, which
+  # changes without a change here. One apply at a time against the one
+  # state, never cancelled. The credentials are secrets of the `production`
+  # environment this job runs in, so no other job can read them.
+  terraform:
+    needs: plan
+    if: needs.plan.outputs.route == 'terraform'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: production
+    concurrency:
+      group: terraform-apply-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # the apply role, which trusts the production environment
+      pull-requests: read # the allow-destroy label on the merged pull request
+    outputs:
+      deployed-version: ${{ steps.result.outputs.deployed-version }}
+      deployed: ${{ steps.result.outputs.deployed }}
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare the configuration
+        if: inputs.terraform-prepare-commands != ''
+        env:
+          COMMANDS: ${{ inputs.terraform-prepare-commands }}
+        run: bash -euo pipefail -c "${COMMANDS}"
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: The apply role
+        if: inputs.aws-apply-role-arn != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ inputs.aws-apply-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Is there a GitHub App to apply with
+        id: app
+        env:
+          HAS_APP: ${{ secrets.TERRAFORM_APPLY_APP_CLIENT_ID != '' }}
+        run: echo "present=${HAS_APP}" >> "$GITHUB_OUTPUT"
+
+      # The GitHub provider changes every repository's and the
+      # organisation's settings (an organisation ruleset is shown only to a
+      # token that could change it), so the token is the whole
+      # installation's, and the App's own permissions are its limit.
+      - name: GitHub token (write)
+        id: github-token
+        if: steps.app.outputs.present == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0 # zizmor: ignore[github-app]
+        with:
+          client-id: ${{ secrets.TERRAFORM_APPLY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TERRAFORM_APPLY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }} # zizmor: ignore[github-app]
+
+      - name: Apply
+        id: apply
+        env:
+          TF_DIR: ${{ inputs.terraform-dir || '.' }}
+          ROOTS: ${{ inputs.terraform-roots }}
+          APPLY_ENV: ${{ secrets.TERRAFORM_APPLY_ENV }}
+          APP_TOKEN: ${{ steps.github-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          FOLLOWUP: ${{ inputs.terraform-apply-followup-commands }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            [ -n "${line//[[:space:]]/}" ] || continue
+            name="${line%%=*}"
+            if [[ "${line}" != *=* ]] || ! [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+              echo "::error::TERRAFORM_APPLY_ENV: a line is not NAME=value."
+              exit 1
+            fi
+            echo "::add-mask::${line#*=}"
+            export "${line?}"
+          done <<< "${APPLY_ENV}"
+          unset APPLY_ENV
+          if [ -n "${APP_TOKEN}" ]; then export GITHUB_TOKEN="${APP_TOKEN}"; fi
+          unset APP_TOKEN
+          labels=""
+          labels_read=false
+          allow_destroy() {
+            if [ "${labels_read}" = false ]; then
+              labels="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '.[0].labels[].name' | tr '\n' ' ')"
+              labels_read=true
+            fi
+            [[ " ${labels} " == *" allow-destroy "* ]]
+          }
+          changed=false
+          # apply <dir> <guard>: plan under the lock, guard, apply.
+          apply() {
+            local dir="$1" guard="$2" code destroys
+            echo "::group::${dir}"
+            terraform -chdir="${dir}" init
+            set +e
+            terraform -chdir="${dir}" plan -no-color -detailed-exitcode -out tfplan
+            code=$?
+            set -e
+            if [ "${code}" -eq 1 ]; then echo "::endgroup::"; return 1; fi
+            if [ "${code}" -eq 0 ]; then
+              echo "${dir}: no changes."
+              printf -- '- `%s`: no changes\n' "${dir}" >> "${RUNNER_TEMP}/apply-notes.md"
+              rm -f "${dir}/tfplan"
+              echo "::endgroup::"
+              return 0
+            fi
+            if [ "${guard}" = true ]; then
+              destroys="$(terraform -chdir="${dir}" show -json tfplan \
+                | jq -r '.resource_changes[]? | select(.change.actions | index("delete")) | "\(.change.actions | join("/"))  \(.address)"')"
+              if [ -n "${destroys}" ]; then
+                if ! allow_destroy; then
+                  echo "::error::Refusing to apply unlabelled destroys or replacements in ${dir}:"
+                  echo "${destroys}"
+                  echo "::endgroup::"
+                  return 1
+                fi
+                echo "::warning::Applying destroys or replacements in ${dir}, allowed by allow-destroy:"
+                echo "${destroys}"
+              fi
+            fi
+            terraform -chdir="${dir}" apply -no-color tfplan
+            changed=true
+            printf -- '- `%s`: applied\n' "${dir}" >> "${RUNNER_TEMP}/apply-notes.md"
+            if [ "${dir}" = "${TF_DIR}" ] && [ -n "${FOLLOWUP}" ]; then
+              terraform -chdir="${dir}" show -json tfplan > "${RUNNER_TEMP}/plan.json"
+              terraform -chdir="${dir}" show -json > "${RUNNER_TEMP}/state.json"
+              if ! TF_PLAN_JSON="${RUNNER_TEMP}/plan.json" TF_STATE_JSON="${RUNNER_TEMP}/state.json" bash -euo pipefail -c "${FOLLOWUP}"; then
+                echo "::warning::The follow-up commands after ${dir}'s apply failed; the apply itself stands."
+              fi
+            fi
+            rm -f "${dir}/tfplan"
+            echo "::endgroup::"
+          }
+          apply "${TF_DIR}" true
+          # A further root is replaced only when its resources' names
+          # change, so it applies without the destroy guard.
+          for root in ${ROOTS}; do
+            apply "${root}" false
+          done
+          echo "changed=${changed}" >> "$GITHUB_OUTPUT"
+
+      - name: Result
+        id: result
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          CHANGED: ${{ steps.apply.outputs.changed }}
+        run: |
+          set -euo pipefail
+          version=""
+          [ "${STATUS}" = success ] && version="${GITHUB_SHA}"
+          echo "deployed-version=${version}" >> "$GITHUB_OUTPUT"
+          echo "deployed=${CHANGED:-false}" >> "$GITHUB_OUTPUT"
+          {
+            printf '### deploy: %s (terraform-infra, production)\n\n' "${STATUS}"
+            [ -f "${RUNNER_TEMP}/apply-notes.md" ] && cat "${RUNNER_TEMP}/apply-notes.md"
+            true
+          } >> "$GITHUB_STEP_SUMMARY"

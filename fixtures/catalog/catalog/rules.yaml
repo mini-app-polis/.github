@@ -1,0 +1,6 @@
+# The fixture's catalog: two rules, which the checks below read.
+rules:
+  - id: FIX-001
+    title: A rule has an id
+  - id: FIX-002
+    title: Ids are unique

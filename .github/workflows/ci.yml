@@ -37,17 +37,20 @@ jobs:
   # fixture (self-test.yml). The release needs this job, so a failing
   # fixture or a new high-severity workflow finding blocks the release.
   #
-  # id-token, packages and statuses write reach it only because GitHub
-  # checks a reusable workflow's permissions before any job's `if`: the
-  # deploy and verify stages' live paths (the Lambda, GHCR, the commit
-  # status that records a verify) ask for them, and the self-test runs those
-  # stages against stand-ins that never take those paths.
+  # id-token, packages and statuses write and pull-requests read reach it
+  # only because GitHub checks a reusable workflow's permissions before any
+  # job's `if`, and refuses the whole run when a called job asks for more
+  # than its caller grants: the deploy and verify stages' live paths (the
+  # Lambda, GHCR, the commit status that records a verify) and terraform's
+  # plan and apply (the allow-destroy label) ask for them, and the self-test
+  # runs those stages against stand-ins that never take those paths.
   test:
     uses: ./.github/workflows/self-test.yml
     permissions:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
       statuses: write
 
   # CD-025: needs the security job, not just the work job. A release that

@@ -28,7 +28,8 @@
 #            once more with the stand-in serving another version: that run
 #            must time out, fail its job, tell the stand-in Discord and
 #            record the release as not verified. A profile with nothing to
-#            verify must say so, and a library verifies only in production.
+#            verify must say so (a Python library is checked by its own
+#            publish job), and an npm library verifies only in production.
 #
 # Nothing leaves the run: the artifact and its SBOM are uploaded to the run,
 # and the api-service image is saved to a tarball, never pushed. The deploy's
@@ -110,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           case "${PROFILE}" in
-            terraform-infra|shared-workflows)
+            terraform-infra|shared-workflows|catalog)
               if [ -n "${NAME}${DIGEST}${AGAIN_NAME}${AGAIN_DIGEST}" ]; then
                 echo "::error::${PROFILE} has nothing to build, but the build reported an artifact."
                 exit 1
@@ -159,8 +160,20 @@ jobs:
           case "${PROFILE}" in
             python-library) need 'dist/*.whl'; need 'dist/*.tar.gz' ;;
             python-service) need 'dist/*.whl'; need 'dist/*.tar.gz'; need lambda/worker.zip; need lambda/target.json ;;
-            api-service) need image/image.tar; need image/image-id ;;
-            astro-site) need site/site.tar.gz ;;
+            api-service|railway-cron) need image/image.tar; need image/image-id ;;
+            astro-site)
+              need site/site.tar.gz
+              # The fixture has a Pages Function, compiled into the bundle
+              # with what it imports.
+              listing="$(tar -tzf "${DIR}/site/site.tar.gz")"
+              for f in ./_worker.js/index.js ./_routes.json; do
+                grep -qx "${f}" <<< "${listing}" || { echo "::error::astro-site's bundle has no ${f}: its Pages Functions were not compiled into it."; exit 1; }
+              done
+              tar -xzOf "${DIR}/site/site.tar.gz" ./_routes.json | jq -e '.include == ["/api/ping"]' > /dev/null \
+                || { echo "::error::astro-site's _routes.json does not route /api/ping."; exit 1; }
+              tar -xzOf "${DIR}/site/site.tar.gz" ./_worker.js/index.js | grep -q 'VERSION = "0.0.0"' \
+                || { echo "::error::astro-site's Worker does not carry what its Function imports from src/."; exit 1; }
+              echo "astro-site: the bundle carries the Pages Function." ;;
             npm-library) need 'package/*.tgz' ;;
             *) echo "::error::No expectation for ${PROFILE}."; exit 1 ;;
           esac
@@ -196,6 +209,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: development
@@ -213,6 +227,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: development
@@ -230,6 +245,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: production
@@ -247,6 +263,7 @@ jobs:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
     with:
       profile: ${{ inputs.profile }}
       environment: production
@@ -289,6 +306,14 @@ jobs:
               [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ] && first="${DEV_FIRST%%/*}"
               expect "development, first" "${DEV_FIRST}" "${first}/${DEV}"
               expect "development, again" "${DEV_AGAIN}" "false/${DEV}"
+              [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ] && first="${PROD_FIRST%%/*}"
+              expect "production, first" "${PROD_FIRST}" "${first}/${PROD}"
+              expect "production, again" "${PROD_AGAIN}" "false/${PROD}" ;;
+            railway-cron)
+              # Production only: development has nothing to deploy to.
+              expect "development, first" "${DEV_FIRST}" "false/"
+              expect "development, again" "${DEV_AGAIN}" "false/"
+              first=true
               [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ] && first="${PROD_FIRST%%/*}"
               expect "production, first" "${PROD_FIRST}" "${first}/${PROD}"
               expect "production, again" "${PROD_AGAIN}" "false/${PROD}" ;;
@@ -428,11 +453,11 @@ jobs:
           dev_record="$(record development)"
           prod_record="$(record production)"
           case "${PROFILE}" in
-            python-service|api-service|astro-site|python-library|npm-library)
+            python-service|api-service|railway-cron|astro-site|npm-library)
               case "${PROFILE}" in
-                python-library|npm-library)
-                  expect "development: nothing published to verify" "${DEV_RESULT}" "skipped/success"
-                  [ -z "${dev_record}" ] && echo "ok: no development record" || { echo "::error::a library left a development record"; failures=$((failures + 1)); } ;;
+                npm-library|railway-cron)
+                  expect "development: nothing deployed there to verify" "${DEV_RESULT}" "skipped/success"
+                  [ -z "${dev_record}" ] && echo "ok: no development record" || { echo "::error::${PROFILE} left a development record"; failures=$((failures + 1)); } ;;
                 *)
                   expect "development verifies" "${DEV_RESULT}" "true/success"
                   if [ -n "${dev_record}" ]; then

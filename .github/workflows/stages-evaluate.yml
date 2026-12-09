@@ -208,8 +208,10 @@ jobs:
           esac
           if [ "${skip}" = false ]; then
             [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || fail "sha is '${SHA}': pass the full commit sha (pre-release: github.sha; post-release: the release stage's sha)."
-            if [ "${PHASE}" = post-release ] && [ -z "${VERSION}" ]; then
-              fail "No version: pass the release stage's version."
+            # A profile that cuts no release (terraform-infra) passes the
+            # ref it applied as the tag, and no version.
+            if [ "${PHASE}" = post-release ] && [ -z "${VERSION}" ] && [ -z "${TAG}" ]; then
+              fail "No version: pass the release stage's version, or the ref as tag for a profile that cuts no release."
             fi
             # Only ever the ci-validator key: the stage has no other secret.
             if [ "${TARGET}" = live ] && [ "${HAS_KEY}" != true ]; then

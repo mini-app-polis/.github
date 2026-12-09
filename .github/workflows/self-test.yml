@@ -71,20 +71,53 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { profile: python-service, postgres-image: "" }
-          - { profile: api-service, postgres-image: "pgvector/pgvector:pg16" }
-          - { profile: python-library, postgres-image: "" }
-          - { profile: astro-site, postgres-image: "" }
-          - { profile: npm-library, postgres-image: "" }
-          - { profile: terraform-infra, postgres-image: "" }
-          - { profile: shared-workflows, postgres-image: "" }
+          - { profile: python-service, postgres-image: "", contract-suite: "", contract-commands: "" }
+          - { profile: api-service, postgres-image: "pgvector/pgvector:pg16", contract-suite: "", contract-commands: "" }
+          - { profile: railway-cron, postgres-image: "", contract-suite: "", contract-commands: "" }
+          - { profile: python-library, postgres-image: "", contract-suite: "", contract-commands: "" }
+          - { profile: astro-site, postgres-image: "", contract-suite: "", contract-commands: "" }
+          - { profile: npm-library, postgres-image: "", contract-suite: "", contract-commands: "" }
+          # A repository's own suite that takes no key, as infra's: the
+          # commands reach no API, so the fixture still needs no secret and
+          # no network, and prove the stage ran them from the checkout with
+          # the development API named and no key exported.
+          - profile: terraform-infra
+            postgres-image: ""
+            contract-suite: repository
+            contract-commands: >-
+              test "${CONTRACT_API_URL}" = https://dev-api.kaianolevine.com &&
+              test -z "${CONTRACT_SUITE_API_KEY:-}" && test -f main.tf &&
+              uv --version && echo "the repository's own contract suite ran"
+          - { profile: shared-workflows, postgres-image: "", contract-suite: "", contract-commands: "" }
+          # Its stages are its commands; the lint commands read the tags the
+          # stage fetched with the whole history.
+          - profile: catalog
+            postgres-image: ""
+            contract-suite: ""
+            contract-commands: ""
+            lint-commands: >-
+              git rev-parse --is-shallow-repository | grep -qx false &&
+              uv run --no-project --with pyyaml python scripts/check_catalog.py
+            unit-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/unit -v
+            integration-commands: uv run --no-project --with pyyaml python -m unittest discover -s tests/integration -v
     uses: ./.github/workflows/stages-test.yml
+    # id-token and pull-requests only because GitHub checks a reusable
+    # workflow's permissions before any job's `if`: the plan stage asks for
+    # them for terraform-infra's live plan, which the fixture never takes.
     permissions:
       contents: read
+      id-token: write
+      pull-requests: read
     with:
       profile: ${{ matrix.profile }}
       working-directory: fixtures/${{ matrix.profile }}
       postgres-image: ${{ matrix.postgres-image }}
+      contract-suite: ${{ matrix.contract-suite }}
+      contract-commands: ${{ matrix.contract-commands }}
+      contract-key-env: ""
+      lint-commands: ${{ matrix.lint-commands || '' }}
+      unit-commands: ${{ matrix.unit-commands || '' }}
+      integration-commands: ${{ matrix.integration-commands || '' }}
       postgres-database: fixture_test
       sbom: false
 
@@ -111,16 +144,19 @@ jobs:
         include:
           - { profile: python-service, lambda-handler: fixture_python_service.handler.lambda_handler, lambda-trigger: schedule }
           - { profile: api-service, lambda-handler: "", lambda-trigger: sqs }
+          - { profile: railway-cron, lambda-handler: "", lambda-trigger: sqs }
           - { profile: python-library, lambda-handler: "", lambda-trigger: sqs }
           - { profile: astro-site, lambda-handler: "", lambda-trigger: sqs }
           - { profile: npm-library, lambda-handler: "", lambda-trigger: sqs }
           - { profile: terraform-infra, lambda-handler: "", lambda-trigger: sqs }
           - { profile: shared-workflows, lambda-handler: "", lambda-trigger: sqs }
+          - { profile: catalog, lambda-handler: "", lambda-trigger: sqs }
     uses: ./.github/workflows/self-test-build.yml
     permissions:
       contents: read
       id-token: write
       packages: write
+      pull-requests: read
       statuses: write
     with:
       profile: ${{ matrix.profile }}
@@ -173,6 +209,162 @@ jobs:
           persist-credentials: false
       - name: Every compare, poll and probe case decides as it should
         run: bash scripts/test-verify-decision.sh
+
+  # Pages Functions: the compile the astro-site build runs, case by case
+  # (the same sources give the same bytes, a changed Function other bytes,
+  # no functions/ leaves the site as it is), with the locked wrangler.
+  pages-functions:
+    name: pages functions check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Every compile case does as it should
+        run: bash scripts/test-pages-functions.sh
+
+  # An astro-site with no functions/ builds as it did before Pages Functions
+  # were carried: the artifact is site/site.tar.gz alone, and the bundle
+  # holds the built site and nothing compiled. Its fixture declares another
+  # version from astro-site's, so its artifact has a name of its own in the
+  # run.
+  build-static-site:
+    name: build (astro-site, no functions)
+    uses: ./.github/workflows/stages-build.yml
+    permissions:
+      contents: read
+    with:
+      profile: astro-site
+      working-directory: fixtures/astro-site-static
+      site-build-env: FIXTURE_SITE_VALUE=from-site-build-env
+
+  static-site:
+    name: static site check
+    needs: build-static-site
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the artifact by digest
+        id: artifact
+        uses: ./.github/actions/fetch-artifact
+        with:
+          name: ${{ needs.build-static-site.outputs.artifact-name }}
+          digest: ${{ needs.build-static-site.outputs.artifact-digest }}
+      - name: The bundle is the built site alone
+        env:
+          DIR: ${{ steps.artifact.outputs.path }}
+        run: |
+          set -euo pipefail
+          files="$(cd "${DIR}" && find . -type f | LC_ALL=C sort | tr '\n' ' ')"
+          if [ "${files}" != "./SHA256SUMS ./site/site.tar.gz " ]; then
+            echo "::error::The artifact holds ${files}; a site with no Functions holds site/site.tar.gz alone."
+            exit 1
+          fi
+          listing="$(tar -tzf "${DIR}/site/site.tar.gz")"
+          if grep -qE '^\./(_worker\.js|_routes\.json)' <<< "${listing}"; then
+            echo "::error::The bundle of a site with no Functions holds a compiled Worker: ${listing//$'\n'/ }"
+            exit 1
+          fi
+          echo "${listing}"
+          echo "A site with no functions/ is bundled as the built site alone."
+
+  # Several Lambda functions from one package (lambda-functions): how the
+  # spec is read for the build and for each environment, case by case.
+  lambda-functions:
+    name: lambda functions check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every handlers and resolve case reads as it should
+        run: bash scripts/test-lambda-functions.sh
+
+  # A python-service with several functions builds one zip that serves them
+  # all: every handler found at the zip root and probed in Lambda's image
+  # (the scheduled one by import, the queue consumer by its malformed-record
+  # probe), and target.json listing each, so a deploy of any one of them
+  # takes the zip. Its fixture declares another version from
+  # python-service's, so its artifact has a name of its own in the run. The
+  # names and roles are stand-ins: the build reads only the handlers.
+  build-several-functions:
+    name: build (python-service, several functions)
+    uses: ./.github/workflows/stages-build.yml
+    permissions:
+      contents: read
+    with:
+      profile: python-service
+      working-directory: fixtures/python-service-multi
+      lambda-functions: >-
+        [{"handler": "fixture_python_service.handler.lambda_handler", "trigger": "schedule",
+          "function-name": "fixture-scheduled", "role-arn": "arn:aws:iam::000000000000:role/fixture-scheduled"},
+         {"handler": "fixture_python_service.queue.lambda_handler", "trigger": "sqs",
+          "function-name": "fixture-queue", "role-arn": "arn:aws:iam::000000000000:role/fixture-queue"}]
+
+  several-functions:
+    name: several functions check
+    needs: build-several-functions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the artifact by digest
+        id: artifact
+        uses: ./.github/actions/fetch-artifact
+        with:
+          name: ${{ needs.build-several-functions.outputs.artifact-name }}
+          digest: ${{ needs.build-several-functions.outputs.artifact-digest }}
+      - name: One zip serves every function
+        env:
+          DIR: ${{ steps.artifact.outputs.path }}
+        run: |
+          set -euo pipefail
+          target="${DIR}/lambda/target.json"
+          cat "${target}"
+          jq -e '.functions == [
+              {"handler": "fixture_python_service.handler.lambda_handler", "trigger": "schedule"},
+              {"handler": "fixture_python_service.queue.lambda_handler", "trigger": "sqs"}]
+            and .handler == "fixture_python_service.handler.lambda_handler" and .trigger == "schedule"' "${target}" > /dev/null \
+            || { echo "::error::target.json does not list both functions, the first as the zip's handler."; exit 1; }
+          listing="$(unzip -Z1 "${DIR}/lambda/worker.zip")"
+          for f in fixture_python_service/handler.py fixture_python_service/queue.py; do
+            grep -qx "${f}" <<< "${listing}" || { echo "::error::The zip has no ${f}."; exit 1; }
+          done
+          echo "One zip, two functions: both handlers at its root, and target.json lists each."
+
+  # The pypi-publish action's decisions, case by case, against a stand-in
+  # PyPI: what is published, what PyPI already has of it, and whether PyPI
+  # would accept a publish from the job. The publish itself needs PyPI.
+  pypi-publish:
+    name: pypi publish check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every identify, running and token-exchange case decides as it should
+        run: bash scripts/test-pypi-publish.sh
 
   # The version a release run builds: the one the release stage would cut,
   # worked out and written as the build and deploy stages do, case by case.
@@ -227,11 +419,13 @@ jobs:
         include:
           - { profile: python-service, test: python-checks }
           - { profile: api-service, test: python-checks }
+          - { profile: railway-cron, test: python-checks }
           - { profile: python-library, test: python-checks }
           - { profile: astro-site, test: "" }
           - { profile: npm-library, test: "" }
           - { profile: terraform-infra, test: "" }
           - { profile: shared-workflows, test: "" }
+          - { profile: catalog, test: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -430,7 +624,7 @@ jobs:
   gate:
     name: gate
     if: always()
-    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, release-version, evaluate-decision, evaluate, fixture-workflows, fixture]
+    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

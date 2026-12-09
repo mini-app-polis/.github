@@ -110,6 +110,10 @@ on:
         description: "Read the function's CodeSha256 first and skip the upload when it is already this zip. The pipeline's deploy stage sets it."
         type: boolean
         default: false
+      result-name:
+        description: "Also keep the result, {function, deployed, version}, in the run as an artifact of this name: for the deploy stage, which deploys several functions as one matrix and reads each one's result. Empty: none."
+        type: string
+        default: ""
     outputs:
       deployed-version:
         description: "The version the function runs after this job, deployed now or already there."
@@ -207,8 +211,10 @@ jobs:
           name: ${{ inputs.artifact-name }}
           digest: ${{ inputs.artifact-digest }}
 
-      # The build stage probed the zip for one handler, architecture, Python
-      # and trigger. Deploying it as anything else would skip the guards
+      # The build stage probed the zip for an architecture and a Python, and
+      # for each handler it serves with its trigger (target.json's
+      # `functions`, or its one `handler` and `trigger` from before there
+      # were several). Deploying it as anything else would skip the guards
       # that matter, so a difference is refused rather than shipped.
       - name: Check the artifact was built for this function
         id: taken
@@ -223,11 +229,13 @@ jobs:
             echo "::error::The artifact has no lambda/worker.zip and lambda/target.json: it is not a python-service build with a lambda-handler."
             exit 1
           fi
-          built="$(jq -c '{handler, architecture, "python-version", trigger}' "${target}")"
           wanted="$(jq -cn --arg handler "${HANDLER}" --arg architecture "${ARCH}" --arg python "${PY}" --arg trigger "${TRIGGER}" \
             '{handler: $handler, architecture: $architecture, "python-version": $python, trigger: $trigger}')"
-          if [ "${built}" != "${wanted}" ]; then
-            echo "::error::The artifact was built for ${built}; this deploy is for ${wanted}."
+          if ! jq -e --argjson w "${wanted}" '
+              .architecture == $w.architecture and .["python-version"] == $w["python-version"]
+              and any((.functions // [{handler, trigger}])[]; .handler == $w.handler and .trigger == $w.trigger)' \
+              "${target}" > /dev/null; then
+            echo "::error::The artifact was built for $(jq -c '{architecture, "python-version", functions: (.functions // [{handler, trigger}])}' "${target}"); this deploy is for ${wanted}."
             exit 1
           fi
           echo "zip=${zip}" >> "$GITHUB_OUTPUT"
@@ -317,6 +325,7 @@ jobs:
           DEPLOY: ${{ steps.decide.outputs.deploy }}
           REASON: ${{ steps.decide.outputs.reason }}
           FUNCTION: ${{ inputs.function-name }}
+          RESULT_NAME: ${{ inputs.result-name }}
         run: |
           set -euo pipefail
           deployed=true
@@ -334,3 +343,20 @@ jobs:
             echo "| CodeSha256 | \`${LOCAL_SHA}\` |"
             echo "| Uploaded | ${deployed}${REASON:+ (${REASON})} |"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${RESULT_NAME}" ]; then
+            mkdir -p "${RUNNER_TEMP}/lambda-result"
+            jq -n --arg function "${FUNCTION}" --arg deployed "${deployed}" --arg version "${VERSION}" \
+              '{function: $function, deployed: ($deployed == "true"), version: $version}' > "${RUNNER_TEMP}/lambda-result/result.json"
+          fi
+
+      # Overwritten by a re-run of this function's deploy, which reports
+      # again.
+      - name: Keep the result in the run
+        if: inputs.result-name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.result-name }}
+          path: ${{ runner.temp }}/lambda-result/result.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1

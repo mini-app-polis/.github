@@ -1,0 +1,14 @@
+{
+  "name": "fixture-astro-site-static",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Pipeline fixture for an astro-site with no Pages Functions: its bundle must be the built site alone. private: npm refuses to publish it.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node -e \"process.exit(process.env.FIXTURE_SITE_VALUE === 'from-site-build-env' ? 0 : 1)\" && tsc --noEmit false --rootDir src --outDir dist"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}
