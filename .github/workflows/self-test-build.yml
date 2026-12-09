@@ -28,7 +28,8 @@
 #            once more with the stand-in serving another version: that run
 #            must time out, fail its job, tell the stand-in Discord and
 #            record the release as not verified. A profile with nothing to
-#            verify must say so, and a library verifies only in production.
+#            verify must say so (a Python library is checked by its own
+#            publish job), and an npm library verifies only in production.
 #
 # Nothing leaves the run: the artifact and its SBOM are uploaded to the run,
 # and the api-service image is saved to a tarball, never pushed. The deploy's
@@ -428,9 +429,9 @@ jobs:
           dev_record="$(record development)"
           prod_record="$(record production)"
           case "${PROFILE}" in
-            python-service|api-service|astro-site|python-library|npm-library)
+            python-service|api-service|astro-site|npm-library)
               case "${PROFILE}" in
-                python-library|npm-library)
+                npm-library)
                   expect "development: nothing published to verify" "${DEV_RESULT}" "skipped/success"
                   [ -z "${dev_record}" ] && echo "ok: no development record" || { echo "::error::a library left a development record"; failures=$((failures + 1)); } ;;
                 *)

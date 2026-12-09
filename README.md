@@ -119,9 +119,10 @@ That is the caller's whole contract with the pipeline:
   granted only its own.
 - **Outputs.** For a job of the caller's own that runs after the pipeline
   (`needs: pipeline`): `published` (`true` when the commit has a release),
-  `version` (the release's) and `deployed` (`true` when the run changed the
-  deploy target), such as a job that rebuilds a site's pages after a
-  production deploy.
+  `version` (the release's), `deployed` (`true` when the run changed the
+  deploy target), and `artifact-name` and `artifact-digest` (the build's
+  artifact in the run), such as a job that rebuilds a site's pages after a
+  production deploy, or a library's `publish` job.
 
 In the run every job's name starts with `pipeline / `: the gate is
 `pipeline / stages / test`, the deploy stage's first job
@@ -213,7 +214,7 @@ the repository's inputs override their defaults.
 |---|---|---|---|---|---|
 | `python-service` | uv, ruff, mypy, pytest | Postgres service container where the repository's tests need it; contract suites it consumes | wheel and sdist, with the Lambda zip when it names a handler | AWS Lambda functions, or Railway services | the function is active, its last update succeeded, and its code is the release's zip |
 | `api-service` | uv, ruff, mypy, pytest | Postgres service container; the contract suites it provides and consumes | container image | Railway | the deploy record holds the release's image, `/health` answers, and `/version` reports the release or the version its build declares |
-| `python-library` | uv, ruff, mypy, pytest | contract suites against the development API where it ships them | wheel and sdist | published to PyPI by `release`, which also tells the fleet a release is out | the published version resolves on PyPI |
+| `python-library` | uv, ruff, mypy, pytest | contract suites against the development API where it ships them | wheel and sdist | published to PyPI after the pipeline by the library's own `publish` job, which also tells the fleet a release is out (see Publishing a Python library) | that job waits until PyPI serves the release (`verify` skips and says so) |
 | `astro-site` | Node with npm or pnpm, typecheck, build | the API contract suites the site consumes; end-to-end tests where it has them | site bundle | Cloudflare Pages, uploaded from the pipeline | the site answers, and the upload Pages serves is the release's version and artifact |
 | `npm-library` | Node with npm or pnpm, typecheck, lint, tests | contract suites where it ships them | npm package | published to the registry by `release` | the published version resolves |
 | `terraform-infra` | Terraform fmt and validate, the repository's consistency checks | the task contract suite | the reviewed plan, made where credentials are (`build` skips and says so) | `terraform apply` of that plan | a fresh plan shows no changes (not yet: `verify` skips and says so) |
@@ -239,6 +240,10 @@ its caller that need the `pipeline` job:
 - **Post-deploy work**: a caller job after `pipeline` for a step that
   belongs after the new code is live (rebuilding generated pages). It runs
   in the same run, so the one view holds.
+- **Publishing a Python library**: the `publish` job a `python-library`
+  needs after `pipeline`, which runs the `pypi-publish` action (see
+  Publishing a Python library). It is the profile's deploy, in the caller
+  only because PyPI accepts no other place for it.
 - **Scheduled runs**: a caller may add a `schedule` trigger for work the
   pipeline already defines (a scheduled evaluation), not new stages.
 
@@ -495,7 +500,8 @@ thing that changes what runs.
 | `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy). In development with no `lambda-function-name`, none: there is no development function, and the stage skips and says so |
 | `api-service` | Railway | the artifact's image pushed to GHCR as the deploy record, and the run's commit uploaded to the Railway service, which builds it from the same Dockerfile |
 | `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle |
-| `python-library`, `npm-library` | none: skipped and says why | `release` publishes them |
+| `python-library` | none: skipped and says why | the library's own `publish` job puts the artifact on PyPI after the pipeline (see Publishing a Python library) |
+| `npm-library` | none: skipped and says why | `release` publishes it |
 | `terraform-infra` | none yet: skipped and says why | its deploy is the apply of the reviewed plan, which needs the state backend and credentials; the repository's own Terraform workflow applies until the plan is a pipeline artifact |
 | `shared-workflows` | none: skipped and says why | the release moves the major tag |
 | `python-service` without `lambda-handler` | none yet: skipped and says why | a Railway worker would deploy an image, and this profile's artifact holds none |
@@ -641,7 +647,8 @@ release to the exact artifact, and then asks the running target itself:
 | Railway (`api-service`) | the GHCR deploy record `<environment>-deployed` holds the image pushed for this version (the deploy stage moves it only after Railway reports that deployment healthy), and then, at `url`, `/health` answers `{"status": "ok"}` and `/version` reports one of: the release, the build's version, or what the build declares (the build's version without its `+g` part) | a record left on another image; a service down or unhealthy at its public address; an older build still answering (in production, the previous deploy reports the previous release) |
 | Lambda (`python-service`) | `get-function-configuration` reports the function `Active`, its `LastUpdateStatus` `Successful`, and its `CodeSha256` that of the artifact's zip | an update still in progress or failed; any other code |
 | Cloudflare Pages (`astro-site`) | the site at `url` answers, and the deployment Pages serves in the environment carries `pipeline-deploy version=<this version> artifact=<this digest>` | a site that does not answer; a Git build or another upload being served |
-| PyPI (`python-library`), npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
+| npm (`npm-library`) | the published version resolves on the registry, in production. In development nothing is published, and the stage skips and says so | a release whose publish did not land |
+| PyPI (`python-library`) | nothing: the stage skips and says why. The library's `publish` job runs after the pipeline and waits until PyPI serves the release before it passes | |
 | `terraform-infra`, `shared-workflows` | nothing: the stage skips and says why | |
 
 In production the build declares the release, so the service check there
@@ -732,6 +739,77 @@ OIDC role), whatever its profile. In `pipeline.yml`:
 
 `evaluate-post` needs `verify` and runs only when it reports `verified`
 `true` (or `skipped`); see Evaluation stages.
+
+### Publishing a Python library
+
+A `python-library` is deployed by publishing its release to PyPI, and that
+one step cannot be a job of `pipeline.yml`. PyPI publishes by trusted
+publishing: a publisher on PyPI names the repository, the workflow file and
+the environment, and PyPI checks the workflow against the OIDC token's
+`job_workflow_ref`, the file that defines the job. A job in `pipeline.yml`
+is defined in this repository, so PyPI refuses it, whatever the caller. So
+the library's `ci.yml` has one job beside `pipeline`, and the
+`pypi-publish` action is everything it does:
+
+```yaml
+  publish:
+    needs: pipeline
+    if: needs.pipeline.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: publish-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: mini-app-polis/.github/.github/actions/pypi-publish@v3
+        with:
+          artifact-name: ${{ needs.pipeline.outputs.artifact-name }}
+          artifact-digest: ${{ needs.pipeline.outputs.artifact-digest }}
+          version: ${{ needs.pipeline.outputs.version }}
+          app-client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
+          app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+```
+
+It runs on `main` once `release` has published, in the same run. The
+action:
+
+1. asks PyPI, with the job's OIDC token, whether it would accept a publish
+   from this job, and fails with PyPI's reason if not, before anything is
+   sent;
+2. takes the build's artifact from the run by digest, and refuses it
+   unless `dist/` holds one wheel and one sdist of the release's version
+   (the build wrote the release's version, see Build stage, "Version");
+3. reads what PyPI has of the release. When PyPI has these files with
+   these bytes, nothing is sent; when it has some of them (a publish that
+   stopped partway), the rest are sent; when it has the version with other
+   bytes, the job fails, since PyPI never replaces a file and the release
+   cannot be published again;
+4. publishes with `uv publish --trusted-publishing always` and the
+   fleet's uv, skipping any file PyPI already has;
+5. waits until PyPI serves the release with these files (its CDN can lag
+   the upload by minutes), which is this profile's verify;
+6. sends `commons-released` to this repository as the promote App, so
+   `commons-update.yml` re-locks the fleet onto the release. It is sent
+   whether this run published or PyPI already had the files, so a re-run
+   after a failed notice sends it, and a second notice changes nothing.
+
+Re-running the job is safe at every step. The decisions are `pypi.sh`
+beside the action, which `scripts/test-pypi-publish.sh` proves against a
+stand-in PyPI. With `mode: check` the action makes only the token
+exchange: a job the pipeline needs can run it on `main` so a publisher
+that does not match stops the run before a version number is spent.
+
+**On PyPI**, each package's trusted publisher is the repository, the
+workflow `ci.yml` and the environment `production` (or no environment).
+The repository needs the `production` environment, with `main` as its only
+deployment branch, as every repository on the pipeline has. The library's
+`.releaserc.json` then neither builds nor publishes: no `publishCmd`, and
+no `verifyConditionsCmd` that exchanges a token, since `release` runs in
+`pipeline.yml`, which PyPI does not trust.
 
 ### Evaluation stages
 
@@ -1030,7 +1108,8 @@ reports holds a pull request open for good.
   must verify in each environment, twice in production, and, with the
   stand-in serving another version, time out, fail its job, post to the
   stand-in Discord and record the release as not verified. `verify decision
-  check` runs `scripts/test-verify-decision.sh`. `release version check`
+  check` runs `scripts/test-verify-decision.sh`. `pypi publish check` runs
+  `scripts/test-pypi-publish.sh`. `release version check`
   runs `scripts/test-release-version.sh`. The `fixture` job runs the release stage twice on one commit,
   re-runs it after each way it can stop partway, and, for the Python fixtures, the local `python-checks` action with
   every check in one job as `python-test.yml` runs it (not
@@ -1740,6 +1819,10 @@ already has (or uses the registry's own skip, such as `uv publish
 nothing). A caller of `release.yml` does the same in a job that needs the
 release job and runs `if: needs.release.outputs.published == 'true'`,
 checking out `needs.release.outputs.tag`.
+
+A `python-library` on the pipeline does not publish from its release at
+all: its `publish` job runs the `pypi-publish` action after `pipeline`,
+which does all of this for it (see Publishing a Python library).
 
 ### Inputs
 

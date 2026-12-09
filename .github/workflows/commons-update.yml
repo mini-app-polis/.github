@@ -1,7 +1,8 @@
 # Moves the fleet onto a new release of its own libraries the day it ships.
 #
 # common-python-utils (miniapppolis-common-utils) and identity
-# (miniapppolis-identity) publish to PyPI from their release jobs. Every
+# (miniapppolis-identity) publish to PyPI from their release jobs, or, once
+# on the pipeline, from their publish jobs (the pypi-publish action). Every
 # consumer declares a range — `miniapppolis-common-utils>=5,<6` — and its
 # uv.lock decides which release it actually runs, so a new release reaches
 # nobody until each consumer re-locks. Dependabot did that on a daily
@@ -9,8 +10,8 @@
 # run finding nothing. The release itself is the event that matters, so the
 # release says so instead.
 #
-#   1. trigger — the library's release job, once semantic-release has
-#      published a new version in that run, sends a `commons-released`
+#   1. trigger — the library's release job (or the pypi-publish action),
+#      once a new version is on PyPI in that run, sends a `commons-released`
 #      repository_dispatch here with the package and version. By hand, run it
 #      from the Actions tab with a package, and optionally a version (empty
 #      means PyPI's latest) and one repository.

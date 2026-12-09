@@ -29,6 +29,8 @@
 #                       and the `test` gate), then build
 #   push to main        evaluate-pre, release, and when release published:
 #                       deploy to production, verify, evaluate-post
+#                       (a python-library's own publish job then puts the
+#                       release on PyPI: README, "Publishing a Python library")
 #   push to dev         deploy to development, verify
 #   pull request        nothing after build
 #
@@ -245,7 +247,7 @@ on:
         type: number
         default: 600
       package-name:
-        description: "Libraries: the registry name. Empty: read from pyproject.toml or package.json."
+        description: "npm-library: the registry name. Empty: read from package.json."
         type: string
         default: ""
       npm-registry:
@@ -264,6 +266,12 @@ on:
       deployed:
         description: "\"true\" when this run changed the deploy target, \"false\" when it skipped or deploys nothing."
         value: ${{ jobs.deploy.outputs.deployed }}
+      artifact-name:
+        description: "The build's artifact in this run, for a caller job that ships it: a python-library's publish job (the pypi-publish action)."
+        value: ${{ jobs.build.outputs.artifact-name }}
+      artifact-digest:
+        description: "The artifact's digest, sha256:<hex>; the artifact is refused unless it matches."
+        value: ${{ jobs.build.outputs.artifact-digest }}
 
 permissions:
   contents: read

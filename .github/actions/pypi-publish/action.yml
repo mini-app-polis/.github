@@ -1,0 +1,305 @@
+# Publishes a python-library release to PyPI from the build's artifact, by
+# trusted publishing, and tells the fleet it is out (README, "Publishing a
+# Python library").
+#
+# This is an action, not a stage of pipeline.yml, because of where PyPI
+# looks. A trusted publisher on PyPI names the repository, the workflow
+# file and the environment, and PyPI checks the workflow against the OIDC
+# token's job_workflow_ref: the file that defines the job. A job inside
+# pipeline.yml is defined in this repository, so PyPI refuses it. The job
+# that publishes must be the library's own, in its own ci.yml, after the
+# pipeline; this action is everything that job does, so the job is a few
+# lines and the work is one piece of code for every library.
+#
+# Usage, in a python-library's ci.yml beside its `pipeline` job:
+#
+#   publish:
+#     needs: pipeline
+#     if: needs.pipeline.outputs.published == 'true'
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 30
+#     environment: production
+#     concurrency:
+#       group: publish-${{ github.repository }}
+#       cancel-in-progress: false
+#     permissions:
+#       contents: read
+#       id-token: write
+#     steps:
+#       - uses: mini-app-polis/.github/.github/actions/pypi-publish@v3
+#         with:
+#           artifact-name: ${{ needs.pipeline.outputs.artifact-name }}
+#           artifact-digest: ${{ needs.pipeline.outputs.artifact-digest }}
+#           version: ${{ needs.pipeline.outputs.version }}
+#           app-client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
+#           app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+#
+# It takes the artifact by digest from the run, so what PyPI gets is what
+# was built and tested. It reads what PyPI has of the release first: the
+# same files are not sent again, a publish that stopped partway sends the
+# rest, and other bytes under the same version fail, since PyPI never
+# replaces a file. It then waits until PyPI serves the version, and sends
+# the fleet the commons-released notice (commons-update.yml re-locks every
+# consumer onto it). Re-running the job is safe at every point.
+#
+# mode: check makes only the token exchange, and changes nothing: a job that
+# runs before the pipeline releases can use it, so a trusted publisher that
+# does not match stops the release before a version number is spent.
+
+name: pypi-publish
+description: Publish a python-library release's artifact to PyPI by trusted publishing, and tell the fleet.
+
+inputs:
+  mode:
+    description: "publish, or check: only ask PyPI whether it would accept a publish from this job."
+    default: "publish"
+  artifact-name:
+    description: "publish: the pipeline's artifact-name output."
+    default: ""
+  artifact-digest:
+    description: "publish: the pipeline's artifact-digest output (sha256:<hex>)."
+    default: ""
+  version:
+    description: "publish: the release's version, X.Y.Z: the pipeline's version output."
+    default: ""
+  fleet-notice:
+    description: "publish: send commons-released to mini-app-polis/.github once the version is on PyPI, so the fleet re-locks onto it."
+    default: "true"
+  app-client-id:
+    description: "publish, with fleet-notice: the promote App's client ID (PROMOTE_APP_CLIENT_ID), which may dispatch to mini-app-polis/.github."
+    default: ""
+  app-private-key:
+    description: "publish, with fleet-notice: the promote App's private key (PROMOTE_APP_PRIVATE_KEY)."
+    default: ""
+  index-url:
+    description: "PyPI's base URL."
+    default: "https://pypi.org"
+  upload-url:
+    description: "Where uv publishes to."
+    default: "https://upload.pypi.org/legacy/"
+  wait-minutes:
+    description: "publish: how long to wait for PyPI to serve the version once it is published."
+    default: "15"
+
+outputs:
+  published:
+    description: "\"true\" when this run sent files to PyPI, \"false\" when PyPI already had them, or on check."
+    value: ${{ steps.result.outputs.published }}
+  package:
+    description: "The package's name on PyPI."
+    value: ${{ steps.identify.outputs.name }}
+
+runs:
+  using: composite
+  steps:
+    - name: What to do
+      id: mode
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        NAME: ${{ inputs.artifact-name }}
+        DIGEST: ${{ inputs.artifact-digest }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        case "${MODE}" in
+          check) ;;
+          publish)
+            if [ -z "${NAME}" ] || ! [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Pass the pipeline's artifact-name and artifact-digest outputs."
+              exit 1
+            fi
+            if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::'${VERSION}' is not a release, X.Y.Z: pass the pipeline's version output, and publish only when its published output is true."
+              exit 1
+            fi
+            if [ "${GITHUB_REF}" != refs/heads/main ]; then
+              echo "::error::A release is published from main only; this run is on '${GITHUB_REF}'."
+              exit 1
+            fi ;;
+          *) echo "::error::mode is '${MODE}': it is publish or check."; exit 1 ;;
+        esac
+
+    - name: Would PyPI accept a publish from this job
+      shell: bash
+      env:
+        INDEX: ${{ inputs.index-url }}
+      run: '"${GITHUB_ACTION_PATH}/pypi.sh" mint "${INDEX}"'
+
+    - name: Take the build's artifact
+      if: inputs.mode == 'publish'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/pypi-publish/artifact
+
+    - name: Check it against its digest
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        DIGEST: ${{ inputs.artifact-digest }}
+        DIR: ${{ runner.temp }}/pypi-publish/artifact
+      run: '"${GITHUB_ACTION_PATH}/../artifact-digest/artifact-digest.sh" verify "${DIR}" "${DIGEST}"'
+
+    - name: What is being published
+      id: identify
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/pypi-publish/artifact
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        "${GITHUB_ACTION_PATH}/pypi.sh" identify "${DIR}/dist" "${VERSION}" | tee -a "$GITHUB_OUTPUT"
+
+    - name: What PyPI already has
+      id: running
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/pypi-publish/artifact
+        INDEX: ${{ inputs.index-url }}
+        NAME: ${{ steps.identify.outputs.name }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        "${GITHUB_ACTION_PATH}/pypi.sh" running "${INDEX}" "${NAME}" "${VERSION}" "${DIR}/dist" | tee -a "$GITHUB_OUTPUT"
+
+    - name: Does PyPI already have this release
+      id: decide
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        WANTED_ID: ${{ steps.identify.outputs.id }}
+        RUNNING_VERSION: ${{ steps.running.outputs.version }}
+        RUNNING_ID: ${{ steps.running.outputs.id }}
+      run: |
+        set -euo pipefail
+        if [ -n "${RUNNING_VERSION}" ] && [ "${RUNNING_ID}" != "${WANTED_ID}" ]; then
+          echo "::error::PyPI already has ${VERSION} with other files (${RUNNING_ID}, not this build's ${WANTED_ID}). PyPI never replaces a file, so this release cannot be published again; cut a new one."
+          exit 1
+        fi
+        out="$("${GITHUB_ACTION_PATH}/../deploy-decision/deploy-decision.sh" decide "${VERSION}" "${WANTED_ID}" "${RUNNING_VERSION}" "${RUNNING_ID}")"
+        verdict="$(sed -n 1p <<< "${out}")"
+        reason="$(sed -n 2p <<< "${out}")"
+        [ "${verdict}" = deploy ] && deploy=true || deploy=false
+        echo "deploy=${deploy}" >> "$GITHUB_OUTPUT"
+        echo "${reason}"
+        [ "${deploy}" = true ] || echo "::notice title=publish skipped::PyPI already has these files of ${VERSION}."
+
+    - name: The fleet's uv
+      id: uv
+      if: steps.decide.outputs.deploy == 'true'
+      shell: bash
+      run: echo "version=$("${GITHUB_ACTION_PATH}/../setup-uv/uv-version.sh")" >> "$GITHUB_OUTPUT"
+
+    - if: steps.decide.outputs.deploy == 'true'
+      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        version: ${{ steps.uv.outputs.version }}
+
+    # --check-url skips any file the index already has with the same hash,
+    # so a publish that stopped partway sends only what is missing.
+    - name: Publish to PyPI
+      if: steps.decide.outputs.deploy == 'true'
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/pypi-publish/artifact
+        INDEX: ${{ inputs.index-url }}
+        UPLOAD: ${{ inputs.upload-url }}
+        UV_HTTP_RETRIES: "5"
+      run: |
+        set -euo pipefail
+        uv publish --trusted-publishing always --publish-url "${UPLOAD}" --check-url "${INDEX%/}/simple/" \
+          "${DIR}"/dist/*.whl "${DIR}"/dist/*.tar.gz
+
+    # PyPI's CDN can lag the upload by minutes, and a consumer re-locking
+    # inside that window resolves the previous release.
+    - name: Wait until PyPI serves it
+      if: inputs.mode == 'publish'
+      shell: bash
+      env:
+        DIR: ${{ runner.temp }}/pypi-publish/artifact
+        INDEX: ${{ inputs.index-url }}
+        NAME: ${{ steps.identify.outputs.name }}
+        VERSION: ${{ inputs.version }}
+        WANTED_ID: ${{ steps.identify.outputs.id }}
+        WAIT_MINUTES: ${{ inputs.wait-minutes }}
+      run: |
+        set -euo pipefail
+        deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+        while :; do
+          out="$("${GITHUB_ACTION_PATH}/pypi.sh" running "${INDEX}" "${NAME}" "${VERSION}" "${DIR}/dist" || true)"
+          if [ "$(sed -n 's/^version=//p' <<< "${out}")" = "${VERSION}" ] && [ "$(sed -n 's/^id=//p' <<< "${out}")" = "${WANTED_ID}" ]; then
+            echo "PyPI serves ${NAME} ${VERSION}: ${INDEX%/}/project/${NAME}/${VERSION}/"
+            break
+          fi
+          if [ "$(date +%s)" -ge "${deadline}" ]; then
+            echo "::error::PyPI did not serve ${NAME} ${VERSION} within ${WAIT_MINUTES} minutes (last: ${out//$'\n'/ }). Re-run the job: what PyPI has is not sent again."
+            exit 1
+          fi
+          sleep 20
+        done
+
+    - name: Mint an App token for mini-app-polis/.github
+      id: app
+      if: inputs.mode == 'publish' && inputs.fleet-notice == 'true'
+      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      with:
+        client-id: ${{ inputs.app-client-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: mini-app-polis
+        repositories: .github
+        permission-contents: write
+
+    # Sent whether this run published or PyPI already had the release, so a
+    # re-run after a failed notice sends it. commons-update changes nothing
+    # in a repository already at the version, so a second notice is harmless.
+    - name: Tell the fleet
+      if: inputs.mode == 'publish' && inputs.fleet-notice == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.app.outputs.token }}
+        PACKAGE: ${{ steps.identify.outputs.name }}
+        VERSION: ${{ inputs.version }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        if ! gh api repos/mini-app-polis/.github/dispatches \
+            -f event_type=commons-released \
+            -f "client_payload[package]=${PACKAGE}" \
+            -f "client_payload[version]=${VERSION}" \
+            -f "client_payload[repository]=${GITHUB_REPOSITORY}" \
+            -f "client_payload[run_url]=${RUN_URL}"; then
+          echo "::error::${PACKAGE} ${VERSION} is on PyPI, but the fleet was not told. Re-run this job, or run commons-update in mini-app-polis/.github by hand (package ${PACKAGE}, version ${VERSION})."
+          exit 1
+        fi
+        echo "Asked mini-app-polis/.github to roll out ${PACKAGE} ${VERSION}."
+
+    - name: Result
+      id: result
+      if: always()
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        DEPLOY: ${{ steps.decide.outputs.deploy }}
+        PACKAGE: ${{ steps.identify.outputs.name }}
+        VERSION: ${{ inputs.version }}
+        ID: ${{ steps.identify.outputs.id }}
+        FILES: ${{ steps.identify.outputs.files }}
+      run: |
+        set -euo pipefail
+        published=false
+        [ "${MODE}" = publish ] && [ "${DEPLOY}" = true ] && published=true
+        echo "published=${published}" >> "$GITHUB_OUTPUT"
+        if [ "${MODE}" = publish ]; then
+          {
+            printf '### publish: %s %s\n\n' "${PACKAGE:-unknown}" "${VERSION}"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Files | ${FILES:-unknown} |"
+            echo "| Identity | \`${ID:-unknown}\` |"
+            echo "| Sent to PyPI | ${DEPLOY:-not reached} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi

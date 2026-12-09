@@ -12,8 +12,11 @@
 #                    function)
 #   astro-site       the site at `url` answers, and the deployment Pages
 #                    serves carries this version and this artifact
-#   python-library,  the published version resolves on PyPI or npm; in
-#   npm-library      development nothing is published, and it says so
+#   python-library   nothing, and says so: the library's own publish job
+#                    runs after the pipeline, and its pypi-publish action
+#                    waits until PyPI serves the release
+#   npm-library      the published version resolves on npm; in development
+#                    nothing is published, and it says so
 #   terraform-infra, nothing yet, and says why
 #   shared-workflows
 #
@@ -172,7 +175,7 @@ on:
         type: string
         default: "dev"
       package-name:
-        description: "python-library, npm-library: the package's registry name. Empty: read from pyproject.toml or package.json."
+        description: "npm-library: the package's registry name. Empty: read from package.json."
         type: string
         default: ""
       npm-registry:
@@ -253,11 +256,13 @@ jobs:
               fi ;;
             api-service) kind=railway ;;
             astro-site) kind=pages ;;
-            python-library|npm-library)
+            python-library)
+              kind=none
+              reason="A Python library reaches PyPI after the pipeline, through the repository's own publish job, and the pypi-publish action there waits until PyPI serves the release before it passes. There is nothing published yet for this stage to check (README, \"Publishing a Python library\")." ;;
+            npm-library)
               if [ "${ENVIRONMENT}" = development ]; then
                 kind=none
                 reason="A library is published only by a release, on main; development has no published version to check."
-              elif [ "${PROFILE}" = python-library ]; then kind=pypi
               else kind=npm
               fi ;;
             terraform-infra)
@@ -473,24 +478,20 @@ jobs:
       # ---- Libraries: the package's name -----------------------------------
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: (needs.plan.outputs.kind == 'pypi' || needs.plan.outputs.kind == 'npm') && inputs.package-name == ''
+        if: needs.plan.outputs.kind == 'npm' && inputs.package-name == ''
         with:
           persist-credentials: false
 
       - name: "Library: the package's name"
         id: package
-        if: needs.plan.outputs.kind == 'pypi' || needs.plan.outputs.kind == 'npm'
+        if: needs.plan.outputs.kind == 'npm'
         working-directory: ${{ inputs.package-name == '' && inputs.working-directory || '.' }}
         env:
           NAME: ${{ inputs.package-name }}
         run: |
           set -euo pipefail
           if [ -z "${NAME}" ]; then
-            if [ "${KIND}" = pypi ]; then
-              NAME="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["name"])')"
-            else
-              NAME="$(jq -r '.name // empty' package.json)"
-            fi
+            NAME="$(jq -r '.name // empty' package.json)"
           fi
           [ -n "${NAME}" ] || { echo "::error::No package name: pass package-name."; exit 1; }
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
@@ -529,7 +530,7 @@ jobs:
               fi
               # The upload carries the version deployed exactly.
               want="${VERSION}" ;;
-            pypi|npm) want="${VERSION}" ;;
+            npm) want="${VERSION}" ;;
             *) echo "::error::No check for probe '${PROBE}'."; exit 1 ;;
           esac
           {

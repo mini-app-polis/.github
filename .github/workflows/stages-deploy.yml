@@ -9,8 +9,11 @@
 #                    as the record of what the service runs
 #   astro-site       the site bundle, uploaded to Cloudflare Pages with the
 #                    pipeline's locked wrangler
-#   python-library,  nothing: release publishes them, and says so
-#   npm-library
+#   python-library   nothing, and says so: the library's own publish job
+#                    puts the artifact on PyPI after the pipeline, with the
+#                    pypi-publish action, because PyPI's trusted publishing
+#                    accepts only a job the library's own workflow defines
+#   npm-library      nothing: release publishes it, and says so
 #   terraform-infra  nothing yet: its deploy is the apply of the reviewed
 #                    plan, which needs the state backend and credentials;
 #                    infra's own terraform.yml applies until then
@@ -230,9 +233,12 @@ jobs:
               fi ;;
             api-service) kind=railway ;;
             astro-site) kind=pages ;;
-            python-library|npm-library)
+            python-library)
               kind=none
-              reason="A library is published to its registry by the release stage, which also tells the fleet a release is out. There is nothing to deploy." ;;
+              reason="A Python library is published to PyPI after the pipeline, by the repository's own publish job and the pypi-publish action: PyPI's trusted publishing accepts only a job that the library's own workflow defines, not one in this shared workflow. That job also tells the fleet the release is out (README, \"Publishing a Python library\")." ;;
+            npm-library)
+              kind=none
+              reason="An npm library is published to its registry by the release stage. There is nothing to deploy." ;;
             terraform-infra)
               kind=none
               reason="This profile's deploy is the apply of the reviewed plan, which needs the state backend and the providers' credentials. Until the plan is a pipeline artifact, the repository's own Terraform workflow applies it." ;;
