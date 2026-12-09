@@ -1,3 +1,10 @@
+# [3.48.0](https://github.com/mini-app-polis/.github/compare/v3.47.0...v3.48.0) (2026-12-09)
+
+
+### Features
+
+* **pipeline:** let a Python repository name system packages its tests run ([5a6768d](https://github.com/mini-app-polis/.github/commit/5a6768dcc889125474736866fc165699202dcee3))
+
 # [3.47.0](https://github.com/mini-app-polis/.github/compare/v3.46.1...v3.47.0) (2026-12-09)
 
 
