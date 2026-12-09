@@ -1,0 +1,57 @@
+# Compiles an astro-site's Cloudflare Pages Functions into the site it
+# built, before the build stage packs the site bundle, so the Functions are
+# part of the sealed artifact and reach Pages with the upload (README,
+# "Build stage", "Pages Functions"). The work is pages-functions.sh beside
+# this file, which scripts/test-pages-functions.sh proves.
+#
+# Usage, after the site is built, with the locked wrangler installed:
+#
+#   - uses: $/.github/actions/wrangler
+#     id: wrangler
+#   - uses: $/.github/actions/pages-functions
+#     id: functions
+#     with:
+#       wrangler: ${{ steps.wrangler.outputs.bin }}
+#       functions-dir: functions
+#       site-dir: dist
+#
+# A site with no functions-dir is left as it is.
+
+name: pages-functions
+description: Compile a site's Pages Functions into the built site, as _worker.js and _routes.json.
+
+inputs:
+  wrangler:
+    description: "The wrangler executable: the wrangler action's bin output."
+    required: true
+  functions-dir:
+    description: "The Pages Functions directory, relative to working-directory."
+    default: "functions"
+  site-dir:
+    description: "Where the site was built, relative to working-directory."
+    default: "dist"
+  working-directory:
+    description: "The repository, within the checkout."
+    default: "."
+
+outputs:
+  functions:
+    description: "bundled, or none when there is no functions-dir."
+    value: ${{ steps.bundle.outputs.functions }}
+  routes:
+    description: "The routes the Functions serve, space-separated."
+    value: ${{ steps.bundle.outputs.routes }}
+
+runs:
+  using: composite
+  steps:
+    - id: bundle
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        WRANGLER: ${{ inputs.wrangler }}
+        FUNCTIONS_DIR: ${{ inputs.functions-dir }}
+        SITE_DIR: ${{ inputs.site-dir }}
+      run: |
+        set -euo pipefail
+        "${GITHUB_ACTION_PATH}/pages-functions.sh" bundle "${WRANGLER}" "${FUNCTIONS_DIR}" "${SITE_DIR}" | tee -a "$GITHUB_OUTPUT"

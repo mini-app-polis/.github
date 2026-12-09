@@ -174,6 +174,75 @@ jobs:
       - name: Every compare, poll and probe case decides as it should
         run: bash scripts/test-verify-decision.sh
 
+  # Pages Functions: the compile the astro-site build runs, case by case
+  # (the same sources give the same bytes, a changed Function other bytes,
+  # no functions/ leaves the site as it is), with the locked wrangler.
+  pages-functions:
+    name: pages functions check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Every compile case does as it should
+        run: bash scripts/test-pages-functions.sh
+
+  # An astro-site with no functions/ builds as it did before Pages Functions
+  # were carried: the artifact is site/site.tar.gz alone, and the bundle
+  # holds the built site and nothing compiled. Its fixture declares another
+  # version from astro-site's, so its artifact has a name of its own in the
+  # run.
+  build-static-site:
+    name: build (astro-site, no functions)
+    uses: ./.github/workflows/stages-build.yml
+    permissions:
+      contents: read
+    with:
+      profile: astro-site
+      working-directory: fixtures/astro-site-static
+      site-build-env: FIXTURE_SITE_VALUE=from-site-build-env
+
+  static-site:
+    name: static site check
+    needs: build-static-site
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the artifact by digest
+        id: artifact
+        uses: ./.github/actions/fetch-artifact
+        with:
+          name: ${{ needs.build-static-site.outputs.artifact-name }}
+          digest: ${{ needs.build-static-site.outputs.artifact-digest }}
+      - name: The bundle is the built site alone
+        env:
+          DIR: ${{ steps.artifact.outputs.path }}
+        run: |
+          set -euo pipefail
+          files="$(cd "${DIR}" && find . -type f | LC_ALL=C sort | tr '\n' ' ')"
+          if [ "${files}" != "./SHA256SUMS ./site/site.tar.gz " ]; then
+            echo "::error::The artifact holds ${files}; a site with no Functions holds site/site.tar.gz alone."
+            exit 1
+          fi
+          listing="$(tar -tzf "${DIR}/site/site.tar.gz")"
+          if grep -qE '^\./(_worker\.js|_routes\.json)' <<< "${listing}"; then
+            echo "::error::The bundle of a site with no Functions holds a compiled Worker: ${listing//$'\n'/ }"
+            exit 1
+          fi
+          echo "${listing}"
+          echo "A site with no functions/ is bundled as the built site alone."
+
   # The pypi-publish action's decisions, case by case, against a stand-in
   # PyPI: what is published, what PyPI already has of it, and whether PyPI
   # would accept a publish from the job. The publish itself needs PyPI.
@@ -446,7 +515,7 @@ jobs:
   gate:
     name: gate
     if: always()
-    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture]
+    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

@@ -149,6 +149,10 @@ on:
         description: "astro-site: where the build script writes the site."
         type: string
         default: "dist"
+      functions-dir:
+        description: "astro-site: the Cloudflare Pages Functions directory, compiled into the site bundle when it exists."
+        type: string
+        default: "functions"
       site-build-env:
         description: "astro-site: the production build's environment, NAME=value a line, for values the site bakes in at build time. Never secrets."
         type: string
@@ -319,6 +323,7 @@ jobs:
       node-version: ${{ inputs.node-version }}
       build-script: ${{ inputs.build-script }}
       site-dir: ${{ inputs.site-dir }}
+      functions-dir: ${{ inputs.functions-dir }}
       # Built once per run, for the environment the run deploys to: main's
       # build is production's, every other one development's.
       site-build-env: ${{ github.ref == 'refs/heads/main' && inputs.site-build-env || (github.ref != 'refs/heads/main' && inputs.site-build-env-development) || '' }}

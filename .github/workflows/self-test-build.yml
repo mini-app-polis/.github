@@ -161,7 +161,19 @@ jobs:
             python-library) need 'dist/*.whl'; need 'dist/*.tar.gz' ;;
             python-service) need 'dist/*.whl'; need 'dist/*.tar.gz'; need lambda/worker.zip; need lambda/target.json ;;
             api-service) need image/image.tar; need image/image-id ;;
-            astro-site) need site/site.tar.gz ;;
+            astro-site)
+              need site/site.tar.gz
+              # The fixture has a Pages Function, compiled into the bundle
+              # with what it imports.
+              listing="$(tar -tzf "${DIR}/site/site.tar.gz")"
+              for f in ./_worker.js/index.js ./_routes.json; do
+                grep -qx "${f}" <<< "${listing}" || { echo "::error::astro-site's bundle has no ${f}: its Pages Functions were not compiled into it."; exit 1; }
+              done
+              tar -xzOf "${DIR}/site/site.tar.gz" ./_routes.json | jq -e '.include == ["/api/ping"]' > /dev/null \
+                || { echo "::error::astro-site's _routes.json does not route /api/ping."; exit 1; }
+              tar -xzOf "${DIR}/site/site.tar.gz" ./_worker.js/index.js | grep -q 'VERSION = "0.0.0"' \
+                || { echo "::error::astro-site's Worker does not carry what its Function imports from src/."; exit 1; }
+              echo "astro-site: the bundle carries the Pages Function." ;;
             npm-library) need 'package/*.tgz' ;;
             *) echo "::error::No expectation for ${PROFILE}."; exit 1 ;;
           esac

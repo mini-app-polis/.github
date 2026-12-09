@@ -375,7 +375,7 @@ thing that was built and tested.
 | `python-library` | `uv build`: the wheel and sdist (`dist/`) |
 | `python-service` | the wheel and sdist (`dist/`), and with `lambda-handler` set, the Lambda zip and `target.json`, what it was built for (`lambda/`) |
 | `api-service` | the container image from the `Dockerfile`, built with the build argument `SOURCE_COMMIT`, the commit, for a Dockerfile that declares `ARG SOURCE_COMMIT` to report (an image deploy has no platform variable naming it), and saved as a docker-archive tarball with its image ID (`image/`). It is never pushed; a deploy pushes what it takes |
-| `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`) |
+| `astro-site` | the site the `build` script writes to `dist`, as one tarball (`site/`), with the site's Pages Functions compiled into it when it has a `functions/` directory (see Pages Functions, below) |
 | `npm-library` | `npm pack` (or `pnpm pack`), after the `build` script where there is one (`package/`) |
 | `terraform-infra` | none: skipped and says why. The artifact is the reviewed plan, and a plan needs the state backend and the providers' credentials, which the build stage does not hold |
 | `shared-workflows` | none: skipped and says why. The release moves the major tag |
@@ -419,6 +419,22 @@ still passes. They are public by nature, written into the
 bundle and shown in the run's inputs, so a caller passes them from
 repository variables (`${{ vars.NAME }}`), never secrets.
 
+**Pages Functions.** A site with Cloudflare Pages Functions (a
+`functions/` directory, such as `functions/api/calendar.ts`) has them
+compiled into its bundle after the `build` script runs, with the locked
+wrangler the deploy stage uploads with (`wrangler pages functions build`,
+in the `pages-functions` action): `_worker.js/index.js`, one Worker holding
+every Function and everything it imports (the site's own sources, its npm
+dependencies), and `_routes.json`, the routes it serves. That is the form in
+which Pages takes Functions uploaded with a site rather than found beside it,
+and the deploy uploads only the bundle, with no checkout. So the Functions
+are part of the sealed artifact: a change to one changes the artifact's
+digest, and the deploy redeploys. The same sources give the same bytes (the
+one comment wrangler fills with a random temporary file's name is fixed). A
+site with no `functions/` builds exactly as before, and a site whose build
+already writes a `_worker.js` or `_routes.json` of its own is refused rather
+than overwritten. `scripts/test-pages-functions.sh` proves each case.
+
 **Digest.** The artifact's directory is sealed with `SHA256SUMS`, the
 SHA-256 of every file in it by path, and `artifact-digest` is
 `sha256:` and the SHA-256 of that manifest. One digest covers an artifact of
@@ -448,6 +464,7 @@ SEC-005 asks, with the retention `security.yml` gives its own SBOM.
 | `node-version` | `22` | Node profiles: the Node release line |
 | `build-script` | `build` | `astro-site`: the script that builds the site. `npm-library`: run before packing when `package.json` has it |
 | `site-dir` | `dist` | `astro-site`: where the build script writes the site |
+| `functions-dir` | `functions` | `astro-site`: the Pages Functions directory. When it exists, its Functions are compiled into the bundle; when it does not, the bundle is the built site alone |
 | `site-build-env` | empty | `astro-site`: the build script's environment, one `NAME=value` a line (below) |
 | `dockerfile` | `Dockerfile` | `api-service`: the image's Dockerfile |
 | `lambda-handler` | empty | `python-service`: `module.function`, as `handler` in `infra/worker.tf`. Empty, no Lambda zip |
@@ -499,7 +516,7 @@ thing that changes what runs.
 |---|---|---|
 | `python-service` with `lambda-handler` | AWS Lambda | `lambda-deploy.yml` with the artifact's `lambda/worker.zip` (see Shared Lambda deploy). In development with no `lambda-function-name`, none: there is no development function, and the stage skips and says so |
 | `api-service` | Railway | the artifact's image pushed to GHCR as the deploy record, and the run's commit uploaded to the Railway service, which builds it from the same Dockerfile |
-| `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle |
+| `astro-site` | Cloudflare Pages | `wrangler pages deploy` of the site bundle, with the Pages Functions the build compiled into it |
 | `python-library` | none: skipped and says why | the library's own `publish` job puts the artifact on PyPI after the pipeline (see Publishing a Python library) |
 | `npm-library` | none: skipped and says why | `release` publishes it |
 | `terraform-infra` | none yet: skipped and says why | its deploy is the apply of the reviewed plan, which needs the state backend and credentials; the repository's own Terraform workflow applies until the plan is a pipeline artifact |
@@ -1095,8 +1112,8 @@ reports holds a pull request open for good.
   them the fixtures take every branch a stage has: `api-service` has an
   integration test that needs the Postgres service container and fails
   without it, `npm-library` has `lint` and `test` scripts and `astro-site`
-  has neither, `python-service` and `python-library` have no integration
-  tests. The `build` job runs `stages-build.yml` twice against each fixture
+  has neither but has a Pages Function, `python-service` and
+  `python-library` have no integration tests. The `build` job runs `stages-build.yml` twice against each fixture
   and takes the artifact by digest with `fetch-artifact`
   (`self-test-build.yml`), and `artifact-digest check` runs
   `scripts/test-artifact-digest.sh`, which plants a digest mismatch and
@@ -1109,7 +1126,10 @@ reports holds a pull request open for good.
   stand-in serving another version, time out, fail its job, post to the
   stand-in Discord and record the release as not verified. `verify decision
   check` runs `scripts/test-verify-decision.sh`. `pypi publish check` runs
-  `scripts/test-pypi-publish.sh`. `release version check`
+  `scripts/test-pypi-publish.sh`. `pages functions check` runs
+  `scripts/test-pages-functions.sh`, and `static site check` builds
+  `fixtures/astro-site-static`, an astro-site with no Functions, and
+  requires its artifact to be the built site alone. `release version check`
   runs `scripts/test-release-version.sh`. The `fixture` job runs the release stage twice on one commit,
   re-runs it after each way it can stop partway, and, for the Python fixtures, the local `python-checks` action with
   every check in one job as `python-test.yml` runs it (not

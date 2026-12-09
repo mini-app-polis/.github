@@ -8,7 +8,8 @@
 #                    it from the Dockerfile; the artifact's image goes to GHCR
 #                    as the record of what the service runs
 #   astro-site       the site bundle, uploaded to Cloudflare Pages with the
-#                    pipeline's locked wrangler
+#                    pipeline's locked wrangler, with the Pages Functions the
+#                    build compiled into it (_worker.js) when it has any
 #   python-library   nothing, and says so: the library's own publish job
 #                    puts the artifact on PyPI after the pipeline, with the
 #                    pypi-publish action, because PyPI's trusted publishing
@@ -386,6 +387,13 @@ jobs:
               rm -rf "${site}"
               mkdir -p "${site}"
               tar -xzf "${bundle}" -C "${site}"
+              # Functions travel in the bundle, compiled by the build stage:
+              # the upload of the directory carries them.
+              if [ -f "${site}/_worker.js/index.js" ] && [ -f "${site}/_routes.json" ]; then
+                echo "The upload carries Pages Functions (_worker.js), serving $(jq -r '.include | join(" ")' "${site}/_routes.json")."
+              else
+                echo "The upload carries no Pages Functions: the site is static."
+              fi
               # Pages records the commit message given at upload; the
               # artifact's digest goes there with the version.
               id="${ARTIFACT_DIGEST}"

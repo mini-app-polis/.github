@@ -66,6 +66,10 @@ on:
         description: "astro-site: the directory the build script writes the site to."
         type: string
         default: "dist"
+      functions-dir:
+        description: "astro-site: the Cloudflare Pages Functions directory. When it exists, its Functions are compiled into the site bundle (_worker.js and _routes.json); when it does not, the bundle is the built site alone."
+        type: string
+        default: "functions"
       site-build-env:
         description: "astro-site: the build script's environment, one NAME=value a line, for values a site bakes into its bundle at build time. They end up in a public bundle and show in the run's inputs, so they are never secrets."
         type: string
@@ -396,9 +400,7 @@ jobs:
         with:
           node-version: ${{ inputs.node-version }}
 
-      # The site bundle is one tarball, with names, times and owners fixed
-      # so the same tree always gives the same bytes.
-      - name: Build the site bundle
+      - name: Build the site
         if: steps.found.outputs.artifact == 'false' && steps.plan.outputs.kind == 'site'
         env:
           PM: ${{ steps.plan.outputs.pm }}
@@ -443,9 +445,59 @@ jobs:
             echo "::error::The '${SCRIPT}' script left nothing in ${SITE_DIR}."
             exit 1
           fi
+
+      # Pages takes Functions uploaded with the site only as a compiled
+      # Worker: _worker.js, with _routes.json naming its routes. They are
+      # compiled here, with the locked wrangler the deploy stage uploads
+      # with, so they are part of the sealed bundle: a change to a Function
+      # changes the artifact's digest, and the deploy uploads exactly what
+      # was built. A site with no functions-dir skips this, and its bundle
+      # is the built site alone, as before.
+      - name: "Pages Functions: does the site have any"
+        id: functions
+        if: steps.found.outputs.artifact == 'false' && steps.plan.outputs.kind == 'site'
+        env:
+          FUNCTIONS_DIR: ${{ inputs.functions-dir }}
+        run: |
+          set -euo pipefail
+          if [ -n "${FUNCTIONS_DIR}" ] && [ -d "${FUNCTIONS_DIR}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "${FUNCTIONS_DIR}/ holds the site's Pages Functions; they are compiled into the bundle."
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No ${FUNCTIONS_DIR:-functions dir}/: the bundle is the built site alone."
+          fi
+
+      - name: "Pages Functions: install the locked wrangler"
+        id: wrangler
+        if: steps.functions.outputs.present == 'true'
+        uses: $/.github/actions/wrangler
+
+      - name: "Pages Functions: compile them into the site"
+        id: compile
+        if: steps.functions.outputs.present == 'true'
+        uses: $/.github/actions/pages-functions
+        with:
+          wrangler: ${{ steps.wrangler.outputs.bin }}
+          functions-dir: ${{ inputs.functions-dir }}
+          site-dir: ${{ inputs.site-dir }}
+          working-directory: ${{ inputs.working-directory }}
+
+      # The site bundle is one tarball, with names, times and owners fixed
+      # so the same tree always gives the same bytes.
+      - name: Pack the site bundle
+        if: steps.found.outputs.artifact == 'false' && steps.plan.outputs.kind == 'site'
+        env:
+          SITE_DIR: ${{ inputs.site-dir }}
+          ROUTES: ${{ steps.compile.outputs.routes }}
+        run: |
+          set -euo pipefail
           mkdir -p "${ARTIFACT_DIR}/site"
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
             -C "${SITE_DIR}" -cf - . | gzip -n > "${ARTIFACT_DIR}/site/site.tar.gz"
+          if [ -n "${ROUTES}" ]; then
+            echo "- Pages Functions compiled into the bundle, serving ${ROUTES}" >> "${RUNNER_TEMP}/build-notes.md"
+          fi
 
       - name: Pack the npm package
         if: steps.found.outputs.artifact == 'false' && steps.plan.outputs.kind == 'npm'
