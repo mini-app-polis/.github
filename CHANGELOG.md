@@ -1,3 +1,22 @@
+# [3.47.0](https://github.com/mini-app-polis/.github/compare/v3.46.1...v3.47.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **ci:** grant the self-test pull-requests read, which the terraform plan stage asks for ([38372ba](https://github.com/mini-app-polis/.github/commit/38372ba3a95f89f782ffe7414ebfc3c9f4ac3294))
+* **pipeline:** give a catalog's lint the whole history, as its fetch-depth meant to ([21b874f](https://github.com/mini-app-polis/.github/commit/21b874f990cb7a9eeaafbe2c70a63181ccc514d3))
+
+
+### Features
+
+* **pipeline:** add the catalog profile, whose test stages are the repository's own commands ([45849ca](https://github.com/mini-app-polis/.github/commit/45849ca0e61dbd824c2fb766c32823f08f82be72))
+* **pipeline:** add the railway-cron profile for an image that runs as Railway cron services ([a702289](https://github.com/mini-app-polis/.github/commit/a7022895c968ffc322ab7f819ff2723e39c348e1))
+* **pipeline:** build, deploy and verify several Lambda functions from one python-service ([251349e](https://github.com/mini-app-polis/.github/commit/251349e7a90d7342c1b9a01387f34d0bf4029a8b))
+* **pipeline:** carry an astro-site's Cloudflare Pages Functions in its site bundle ([bd0c4b7](https://github.com/mini-app-polis/.github/commit/bd0c4b7d4417b7dec69f073d10336f14a56c20a9))
+* **pipeline:** plan and apply terraform-infra in the pipeline, with its further roots and a post-apply evaluation ([03916cf](https://github.com/mini-app-polis/.github/commit/03916cf3de97fa6a68004518c09f783f678a506b))
+* **pipeline:** publish a python-library release to PyPI through the pypi-publish action ([5289dfd](https://github.com/mini-app-polis/.github/commit/5289dfd14117583542a20708445a596726751f40))
+* **pipeline:** run a repository's own contract suite in the contract stage ([527c04b](https://github.com/mini-app-polis/.github/commit/527c04bf6fa604983caecd5c64819ff9179ec460))
+
 ## [3.46.1](https://github.com/mini-app-polis/.github/compare/v3.46.0...v3.46.1) (2026-12-07)
 
 
