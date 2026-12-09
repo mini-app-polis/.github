@@ -72,7 +72,14 @@ jobs:
       matrix:
         include:
           - { profile: python-service, postgres-image: "", contract-suite: "", contract-commands: "" }
-          - { profile: api-service, postgres-image: "pgvector/pgvector:pg16", contract-suite: "", contract-commands: "" }
+          # The system packages the Python stages install: the extra checks
+          # run after pytest in the same job, so they find what apt put there.
+          - profile: api-service
+            postgres-image: "pgvector/pgvector:pg16"
+            contract-suite: ""
+            contract-commands: ""
+            system-packages: ffmpeg
+            integration-commands: ffprobe -hide_banner -version | head -n 1
           - { profile: railway-cron, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: python-library, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: astro-site, postgres-image: "", contract-suite: "", contract-commands: "" }
@@ -118,6 +125,7 @@ jobs:
       lint-commands: ${{ matrix.lint-commands || '' }}
       unit-commands: ${{ matrix.unit-commands || '' }}
       integration-commands: ${{ matrix.integration-commands || '' }}
+      system-packages: ${{ matrix.system-packages || '' }}
       postgres-database: fixture_test
       sbom: false
 

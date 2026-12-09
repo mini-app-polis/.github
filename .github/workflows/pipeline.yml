@@ -105,6 +105,10 @@ on:
         description: "Python profiles: appended to the integration stage's pytest."
         type: string
         default: ""
+      system-packages:
+        description: "Python profiles: Ubuntu packages the unit and integration stages install with apt before pytest, space-separated, for a program the tests run (ffmpeg). A deployed image installs its own."
+        type: string
+        default: ""
       lint-commands:
         description: "catalog: the shell commands the lint stage runs (README, \"Profiles\")."
         type: string
@@ -358,6 +362,7 @@ jobs:
       unit-pytest-args: ${{ inputs.unit-pytest-args }}
       integration-tests: ${{ inputs.integration-tests }}
       integration-pytest-args: ${{ inputs.integration-pytest-args }}
+      system-packages: ${{ inputs.system-packages }}
       integration-commands: ${{ inputs.integration-commands }}
       lint-commands: ${{ inputs.lint-commands }}
       unit-commands: ${{ inputs.unit-commands }}
