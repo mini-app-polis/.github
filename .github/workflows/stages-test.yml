@@ -67,6 +67,10 @@ on:
         description: "Python profiles: appended to the integration stage's pytest."
         type: string
         default: ""
+      system-packages:
+        description: "Python profiles: Ubuntu packages the unit and integration stages install with apt before pytest, space-separated, for a program the tests run (ffmpeg). A deployed image installs its own."
+        type: string
+        default: ""
       lint-commands:
         description: "catalog: the shell commands the lint stage runs, from the checkout with its full history and tags, with uv and the fleet's Python. Empty: the stage is skipped and says so. terraform-infra: the repository's consistency checks, run after fmt and validate."
         type: string
@@ -470,6 +474,24 @@ jobs:
               fi ;;
           esac
 
+      # A program the tests run that the runner image lacks (README,
+      # "Extension points"). Each name is checked before apt sees it.
+      - name: Install system packages (Python)
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python' && inputs.system-packages != ''
+        env:
+          PACKAGES: ${{ inputs.system-packages }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<< "$PACKAGES"
+          for package in "${packages[@]}"; do
+            if [[ ! "$package" =~ ^[a-z0-9][a-z0-9.+-]*$ ]]; then
+              echo "::error::system-packages: '$package' is not a package name."
+              exit 1
+            fi
+          done
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
+
       - name: Unit tests (Python)
         id: python
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python'
@@ -639,6 +661,24 @@ jobs:
               else skip "No integration-commands: this repository names no integration tests for the stage to run."
               fi ;;
           esac
+
+      # A program the tests run that the runner image lacks (README,
+      # "Extension points"). Each name is checked before apt sees it.
+      - name: Install system packages (Python)
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python' && inputs.system-packages != ''
+        env:
+          PACKAGES: ${{ inputs.system-packages }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<< "$PACKAGES"
+          for package in "${packages[@]}"; do
+            if [[ ! "$package" =~ ^[a-z0-9][a-z0-9.+-]*$ ]]; then
+              echo "::error::system-packages: '$package' is not a package name."
+              exit 1
+            fi
+          done
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
 
       - name: Integration tests (Python)
         id: python

@@ -254,6 +254,10 @@ its caller that need the `pipeline` job:
   repository's checks that need the database go in `integration-commands`.
 - **Service containers and contract suites** for `integration` and
   `contract`.
+- **System packages** a Python repository's tests run, as
+  `system-packages`: Ubuntu package names the `unit` and `integration`
+  stages install with apt before pytest (ffmpeg, for a service that
+  measures audio). The repository's image installs its own copy.
 - **Build and deploy targets**: the handler, architecture, function or
   service names the profile deploys, read from the repository's inputs.
 - **Post-deploy work**: a caller job after `pipeline` for a step that
