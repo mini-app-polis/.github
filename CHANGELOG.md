@@ -1,3 +1,10 @@
+# [3.49.0](https://github.com/mini-app-polis/.github/compare/v3.48.2...v3.49.0) (2026-12-10)
+
+
+### Features
+
+* **pipeline:** every repository is on the canonical pipeline ([f651d4b](https://github.com/mini-app-polis/.github/commit/f651d4b7df82312c67d88d9e70e59dc1f365de76))
+
 ## [3.48.2](https://github.com/mini-app-polis/.github/compare/v3.48.1...v3.48.2) (2026-12-10)
 
 
