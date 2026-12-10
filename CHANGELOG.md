@@ -1,3 +1,10 @@
+# [3.51.0](https://github.com/mini-app-polis/.github/compare/v3.50.0...v3.51.0) (2026-12-10)
+
+
+### Features
+
+* **evaluate:** evaluate the promote pull request's head commit before merge ([7d8aef5](https://github.com/mini-app-polis/.github/commit/7d8aef5db5c343007d68fe20218352f1fbe57ce3))
+
 # [3.50.0](https://github.com/mini-app-polis/.github/compare/v3.49.0...v3.50.0) (2026-12-10)
 
 
