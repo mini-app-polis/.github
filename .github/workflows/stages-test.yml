@@ -273,7 +273,7 @@ jobs:
             terraform)
               { echo "run=true"; echo "tf-dir=${TF_DIR:-.}"; } >> "$GITHUB_OUTPUT" ;;
             workflows)
-              skip "This profile's lint is workflow static analysis (workflow-checks.yml), which reads only workflow files and runs as part of the repository's own self-test, not here." ;;
+              skip "This profile's lint is workflow static analysis (workflow-checks.yml), which reads only workflow files and runs in the pipeline's self-test job (self-test.yml), not here." ;;
             commands)
               if [ -n "${COMMANDS//[[:space:]]/}" ]; then echo "run=true" >> "$GITHUB_OUTPUT"
               else skip "No lint-commands: this repository names no checks for the stage to run."
@@ -475,7 +475,7 @@ jobs:
             terraform)
               skip "Terraform has no unit tests in this profile; fmt and validate run in lint." ;;
             workflows)
-              skip "This repository's workflows are tested by running them against fixture repositories (self-test.yml), not by a unit suite." ;;
+              skip "This repository's workflows are tested by running them against fixture repositories in the pipeline's self-test job (self-test.yml), not by a unit suite." ;;
             commands)
               if [ -n "${COMMANDS//[[:space:]]/}" ]; then echo "run=true" >> "$GITHUB_OUTPUT"
               else skip "No unit-commands: this repository names no unit tests for the stage to run."
@@ -681,7 +681,7 @@ jobs:
             terraform)
               skip "Terraform has no integration tests in this profile: nothing here may plan or apply against real infrastructure." ;;
             workflows)
-              skip "This repository's workflows are tested by running them against fixture repositories (self-test.yml), not by an integration suite." ;;
+              skip "This repository's workflows are tested by running them against fixture repositories in the pipeline's self-test job (self-test.yml), not by an integration suite." ;;
             commands)
               if [ -n "${COMMANDS//[[:space:]]/}" ]; then echo "run=true" >> "$GITHUB_OUTPUT"
               else skip "No integration-commands: this repository names no integration tests for the stage to run."
@@ -1030,6 +1030,11 @@ jobs:
       package-manager: ${{ needs.profile.outputs.package-manager }}
       sbom: ${{ inputs.sbom }}
       working-directory: ${{ inputs.working-directory }}
+      # shared-workflows, run on this repository itself rather than a
+      # fixture: also prove the GitHub advisory pass against known
+      # advisories, so a change to it is caught here before a consumer
+      # passes a lock it should have failed.
+      self-test: ${{ inputs.profile == 'shared-workflows' && inputs.working-directory == '.' }}
 
   # terraform-infra: the plan of what merging would change, read-only, on
   # every event, against the real providers: the Terraform stage that a

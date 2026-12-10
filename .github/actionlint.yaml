@@ -56,4 +56,22 @@ paths:
       # The same `$/` form as stages-test.yml, for every stage workflow the
       # pipeline calls, so a caller pinned to a tag runs every stage from
       # that tag.
-      - 'reusable workflow call "\$/\.github/workflows/(stages-(test|build|evaluate|deploy|verify)|release)\.yml" at "uses" is not following the format'
+      - 'reusable workflow call "\$/\.github/workflows/(stages-(test|build|evaluate|deploy|verify)|release|self-test)\.yml" at "uses" is not following the format'
+  .github/workflows/self-test.yml:
+    ignore:
+      # The same `$/` form as pipeline.yml, which calls this file: a fleet
+      # caller's run resolves it too (the job is skipped there), and `./`
+      # would name that caller's repository.
+      - 'reusable workflow call "\$/\.github/workflows/(stages-(test|build|evaluate)|self-test-build|security|workflow-checks|detect-language)\.yml" at "uses" is not following the format'
+      - 'specifying action "\$/\.github/actions/(fetch-artifact|python-checks)" in invalid format because ref is missing'
+  .github/workflows/self-test-build.yml:
+    ignore:
+      # The same `$/` form as self-test.yml, which calls this file.
+      - 'reusable workflow call "\$/\.github/workflows/stages-(build|deploy|verify)\.yml" at "uses" is not following the format'
+      - 'specifying action "\$/\.github/actions/fetch-artifact" in invalid format because ref is missing'
+  .github/workflows/commons-update.yml:
+    ignore:
+      # The same `$/` form, for the fleet-scripts action: called from a
+      # library's release run, it is the only way to this repository's
+      # scripts at the commit of the workflow that is running.
+      - 'specifying action "\$/\.github/actions/fleet-scripts" in invalid format because ref is missing'

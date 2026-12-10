@@ -34,6 +34,10 @@
 #   push to dev         deploy to development, verify
 #   pull request        nothing after build
 #
+#   shared-workflows    this repository: self-test (workflow static
+#                       analysis and the stages against a fixture per
+#                       profile) beside the stages; release waits for it
+#
 #   terraform-infra     cuts no release: plan (a test stage) on every
 #                       event; on a push to main, apply (deploy) in
 #                       production, verify, then evaluate-post; no
@@ -413,6 +417,22 @@ jobs:
       lambda-trigger: ${{ inputs.lambda-trigger }}
       lambda-strip: ${{ inputs.lambda-strip }}
 
+  # shared-workflows (mini-app-polis/.github itself): its lint and tests are
+  # workflow static analysis and the pipeline's stages run against one
+  # fixture per profile (self-test.yml), and the release waits for them.
+  # Every other profile skips it. It is called with `$/`, like the stages,
+  # and asks for no more than they do, so it changes nothing for a caller
+  # of another profile.
+  self-test:
+    if: inputs.profile == 'shared-workflows'
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+      pull-requests: read
+      statuses: write
+    uses: $/.github/workflows/self-test.yml
+
   # terraform-infra cuts no release, so nothing waits on a pre-release
   # evaluation: it is evaluated once main is applied.
   evaluate-pre:
@@ -426,9 +446,15 @@ jobs:
     secrets:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 
+  # self-test is skipped for every profile but shared-workflows, so the
+  # release accepts it skipped, and needs build and evaluate-pre to pass as
+  # before.
   release:
-    needs: [build, evaluate-pre]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra'
+    needs: [build, evaluate-pre, self-test]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra' &&
+      needs.build.result == 'success' && needs.evaluate-pre.result == 'success' &&
+      (needs.self-test.result == 'success' || needs.self-test.result == 'skipped')
     permissions:
       contents: write
       issues: write

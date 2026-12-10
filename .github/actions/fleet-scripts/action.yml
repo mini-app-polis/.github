@@ -1,0 +1,28 @@
+# This repository at the commit of the workflow that is running, for a
+# shared workflow that runs one of its scripts: named as `uses: $/...`, the
+# action is fetched from that same commit, and the whole repository with
+# it. A checkout cannot do this from a caller's run, which has no way to
+# name that commit (github.job_workflow_sha is empty in a called workflow).
+#
+# Its `dir` output is the repository's root; a step that runs a script
+# takes it as FLEET_DIR in its own env.
+
+name: fleet-scripts
+description: The directory of this repository at the running workflow's commit.
+
+outputs:
+  dir:
+    description: "The repository's root."
+    value: ${{ steps.dir.outputs.dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Locate this repository
+      id: dir
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$(cd "${GITHUB_ACTION_PATH}/../../.." && pwd)"
+        test -f "${dir}/scripts/commons-update.py"
+        echo "dir=${dir}" >> "$GITHUB_OUTPUT"

@@ -283,7 +283,7 @@ into the tooling each stage runs, and fails on a profile it does not know.
 
 | Stage | Python profiles | Node profiles | `terraform-infra` | `shared-workflows` |
 |---|---|---|---|---|
-| `lint` | the `python-checks` action's lint checks: `uv lock --check`, `uv sync --locked`, `ruff check`, `ruff format --check`, the type check, Terraform fmt and validate of `terraform-dir` when set, and `facts check` when there is a `facts.yaml` | install from the lockfile (npm or pnpm), then the `typecheck` and `lint` scripts, each where `package.json` has it | `terraform fmt -check`, `init -backend=false` and `validate` | skipped: its lint is workflow static analysis, which the repository's own self-test runs |
+| `lint` | the `python-checks` action's lint checks: `uv lock --check`, `uv sync --locked`, `ruff check`, `ruff format --check`, the type check, Terraform fmt and validate of `terraform-dir` when set, and `facts check` when there is a `facts.yaml` | install from the lockfile (npm or pnpm), then the `typecheck` and `lint` scripts, each where `package.json` has it | `terraform fmt -check`, `init -backend=false` and `validate` | skipped: its lint is workflow static analysis, which the pipeline's `self-test` job runs |
 | `unit` | pytest, leaving out the `integration-tests` directory | the `unit-script` script; skipped when `package.json` has none | skipped | skipped |
 | `integration` | pytest on the `integration-tests` directory, with the Postgres service container when one is named, then `integration-commands` when set; skipped when the directory does not exist | the `integration-script` script; skipped when `package.json` has none | skipped | skipped |
 | `contract` | the named contract suite against the development API; skipped when none is named | the same | the same | the same |
@@ -944,8 +944,9 @@ publishing: a publisher on PyPI names the repository, the workflow file and
 the environment, and PyPI checks the workflow against the OIDC token's
 `job_workflow_ref`, the file that defines the job. A job in `pipeline.yml`
 is defined in this repository, so PyPI refuses it, whatever the caller. So
-the library's `ci.yml` has one job beside `pipeline`, and the
-`pypi-publish` action is everything it does:
+the library's `ci.yml` has a `publish` job after `pipeline`, and the
+`pypi-publish` action is everything it does; a `commons-update` job after
+it re-locks the fleet onto the release (see commons-update):
 
 ```yaml
   publish:
@@ -966,8 +967,16 @@ the library's `ci.yml` has one job beside `pipeline`, and the
           artifact-name: ${{ needs.pipeline.outputs.artifact-name }}
           artifact-digest: ${{ needs.pipeline.outputs.artifact-digest }}
           version: ${{ needs.pipeline.outputs.version }}
-          app-client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
-          app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+
+  commons-update:
+    needs: [pipeline, publish]
+    permissions:
+      contents: read
+    uses: mini-app-polis/.github/.github/workflows/commons-update.yml@v3
+    with:
+      package: miniapppolis-common-utils
+      version: ${{ needs.pipeline.outputs.version }}
+    secrets: inherit
 ```
 
 It runs on `main` once `release` has published, in the same run. The
@@ -988,10 +997,8 @@ action:
    fleet's uv, skipping any file PyPI already has;
 5. waits until PyPI serves the release with these files (its CDN can lag
    the upload by minutes), which is this profile's verify;
-6. sends `commons-released` to this repository as the promote App, so
-   `commons-update.yml` re-locks the fleet onto the release. It is sent
-   whether this run published or PyPI already had the files, so a re-run
-   after a failed notice sends it, and a second notice changes nothing.
+6. stops there: the `commons-update` job after it re-locks the fleet onto
+   the release, in the same run, once PyPI serves it.
 
 Re-running the job is safe at every step. The decisions are `pypi.sh`
 beside the action, which `scripts/test-pypi-publish.sh` proves against a
@@ -1194,7 +1201,8 @@ blocks the release. Callers pin a tag cut from `main`, so nothing on `dev`
 reaches them before it is released.
 
 - **Protection.** `main` takes a change only by pull request, with this
-  repository's security checks and the self-test's `test / gate` passing:
+  repository's security checks and the self-test's gate passing
+  (`pipeline / stages / security / …` and `pipeline / self-test / gate`):
   the `main` ruleset, declared in infra. No review is required, since the organisation has one member who
   cannot approve their own pull request. `CODEOWNERS` names the owner of
   the workflow and action paths and `pipeline.yaml`. The release pushes
@@ -1270,9 +1278,12 @@ same change that moves its deploys onto the pipeline: the canaries in
 
 ### Testing the pipeline
 
-`ci.yml`'s `test` job calls `self-test.yml`, on every pull request and every
-push to `main`. `release` needs `test`, so anything that fails there blocks
-the release. Nothing in it is path-filtered: a required check that never
+`ci.yml` calls this repository's own `pipeline.yml` with the
+`shared-workflows` profile, whose `self-test` job calls `self-test.yml` on
+every pull request and every push. `release` needs `self-test`, so anything
+that fails there blocks the release. Every other profile skips the job; it
+and the workflows it calls name each other with `$/`, since a fleet
+caller's run resolves them too, and there `./` would name the caller. Nothing in it is path-filtered: a required check that never
 reports holds a pull request open for good.
 
 - **Static analysis.** `workflow-checks.yml` runs actionlint (with a pinned
@@ -1706,7 +1717,7 @@ the second is the directory inside it.
 | `sbom` | `true` | Generate and retain a CycloneDX SBOM |
 | `gitleaks-version` | `8.28.0` | Pinned gitleaks release |
 | `syft-version` | `1.29.1` | Pinned syft release |
-| `self-test` | `false` | Also prove the GitHub advisory pass against known advisories. This repo's own CI turns it on; consumers leave it off |
+| `self-test` | `false` | Also prove the GitHub advisory pass against known advisories. The pipeline's security stage turns it on for this repository (the `shared-workflows` profile); consumers leave it off |
 | `working-directory` | `.` | The directory, within the checkout, holding the repository to check. For this repo's fixtures; consumers leave it. The secret scan reads the whole checkout's history whatever it says |
 
 ### Advisory sources
@@ -2351,7 +2362,7 @@ it already carries the same lock on the current `dev`.
 | Workflow | Trigger | Re-locks | Branch |
 |---|---|---|---|
 | `dependency-fix.yml` | once a day (10:23 UTC), or by hand | each package the dependency audit (SEC-003) flags, to the smallest version that clears it | `security-fix/deps` |
-| `commons-update.yml` | a `commons-released` repository_dispatch from a library's `publish` job, or by hand | one fleet library, to the version just released | `commons-update/<package>` |
+| `commons-update.yml` | a library's release run, as its `commons-update` job after `publish`, or by hand | one fleet library, to the version just released | `commons-update/<package>` |
 
 ### dependency-fix in a pnpm repository
 
@@ -2376,11 +2387,14 @@ The pull request carries `package.json` and `pnpm-lock.yaml`.
 ### commons-update
 
 common-python-utils (`miniapppolis-common-utils`) and identity
-(`miniapppolis-identity`) dispatch `commons-released` from their `publish`
-jobs: the `pypi-publish` action sends it once PyPI serves the version the
-pipeline released (see Publishing a Python library). The payload is the
-package, the version, the releasing repository and its run URL. There is no schedule: Dependabot's
-daily check for these two packages is what this replaces.
+(`miniapppolis-identity`) call `commons-update.yml` from their `ci.yml`, as
+a `commons-update` job after `publish`, with the package and the version
+the pipeline released (see Publishing a Python library). The rollout is a
+job of the release's own run, so that run shows the publish and the bump
+pull requests together. Its scripts are this repository's at the
+workflow's commit, through the `fleet-scripts` action. There is no
+schedule: Dependabot's daily check for these two packages is what this
+replaces.
 
 For that package and version it:
 
@@ -2413,10 +2427,9 @@ What it will not do, by design:
   newer one, and one concurrency group per package and repository keeps two
   quick releases from racing on the same branch.
 
-By hand, from the Actions tab: pick the package, and optionally a version
-and one repository. This is also how a release whose dispatch failed is
-finished — the library's `publish` job says so, with the version, when it
-cannot send the dispatch.
+A rollout that failed is re-run from the library's release run (its
+`commons-update` job). By hand, from the Actions tab here: pick the
+package, and optionally a version and one repository.
 
 ### What both need
 
@@ -2424,9 +2437,6 @@ cannot send the dispatch.
   and Pull requests read and write. The pull requests are opened and
   pushed as the App because a push made with `GITHUB_TOKEN` starts no
   workflows, so the pull request would never get the CI automerge waits on.
-- For `commons-update`, the App also installed on **this** repository with
-  Contents: write: the libraries' `publish` jobs mint a token for `.github`
-  to send the dispatch, and `repository_dispatch` requires Contents: write.
 - The org secrets `PROMOTE_APP_CLIENT_ID` and `PROMOTE_APP_PRIVATE_KEY`,
   written by Doppler's GitHub sync and visible to every repository.
 
