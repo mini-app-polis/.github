@@ -1,3 +1,10 @@
+## [3.48.2](https://github.com/mini-app-polis/.github/compare/v3.48.1...v3.48.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **pipeline:** run terraform-prepare-commands in lint before validate ([0ccfd01](https://github.com/mini-app-polis/.github/commit/0ccfd013d8562a0f8df72ca5a190c051e541adb9))
+
 ## [3.48.1](https://github.com/mini-app-polis/.github/compare/v3.48.0...v3.48.1) (2026-12-09)
 
 
