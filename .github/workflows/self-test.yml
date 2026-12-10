@@ -493,8 +493,10 @@ jobs:
   # once rather than per fixture. evaluate-pre passes on a clean evaluation,
   # and again when re-run on the same commit; it fails, so the release that
   # needs it would not run, on an ERROR and on an evaluation that never
-  # finishes. evaluate-post asks for the published release and skips, asking
-  # nothing, when nothing was published. The failing cases are
+  # finishes. evaluate-pr, the promote pull request's evaluation, passes on
+  # a clean evaluation and fails on an ERROR, naming it. evaluate-post asks
+  # for the published release and skips, asking nothing, when nothing was
+  # published. The failing cases are
   # expect-failure: their failing step fails as a live one would and is let
   # through, and `evaluate` below reads their `outcome` to prove it.
   evaluate-pre-clean:
@@ -542,6 +544,31 @@ jobs:
       fake-scenario: running
       expect-failure: true
       evaluate-timeout-seconds: 5
+      poll-initial-seconds: 1
+      poll-max-seconds: 2
+
+  # The pull-request phase, as pipeline.yml's evaluate-pr calls it; the
+  # self-test's own commit stands in for the pull request's head.
+  evaluate-pr-clean:
+    uses: $/.github/workflows/stages-evaluate.yml
+    permissions: {}
+    with:
+      phase: pull-request
+      sha: ${{ github.sha }}
+      target: fake
+      fake-scenario: clean
+      poll-initial-seconds: 1
+      poll-max-seconds: 2
+
+  evaluate-pr-blocked:
+    uses: $/.github/workflows/stages-evaluate.yml
+    permissions: {}
+    with:
+      phase: pull-request
+      sha: ${{ github.sha }}
+      target: fake
+      fake-scenario: blocking
+      expect-failure: true
       poll-initial-seconds: 1
       poll-max-seconds: 2
 
@@ -597,18 +624,20 @@ jobs:
 
   evaluate:
     name: evaluate stages check
-    needs: [evaluate-pre-clean, evaluate-pre-again, evaluate-pre-blocked, evaluate-pre-unfinished, evaluate-post-published, evaluate-post-unpublished]
+    needs: [evaluate-pre-clean, evaluate-pre-again, evaluate-pre-blocked, evaluate-pre-unfinished, evaluate-pr-clean, evaluate-pr-blocked, evaluate-post-published, evaluate-post-unpublished]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Passed when clean, blocked on an ERROR or no answer, skipped when unpublished
+      - name: Passed when clean, blocked on an ERROR or no answer, skipped when unpublished, before release and on the pull request
         env:
           CLEAN: ${{ needs.evaluate-pre-clean.outputs.result }}/${{ needs.evaluate-pre-clean.outputs.requested }}/${{ needs.evaluate-pre-clean.outputs.outcome }}
           AGAIN: ${{ needs.evaluate-pre-again.outputs.result }}/${{ needs.evaluate-pre-again.outputs.requested }}/${{ needs.evaluate-pre-again.outputs.outcome }}
           BLOCKED: ${{ needs.evaluate-pre-blocked.outputs.result }}/${{ needs.evaluate-pre-blocked.outputs.requested }}/${{ needs.evaluate-pre-blocked.outputs.outcome }}
           UNFINISHED: ${{ needs.evaluate-pre-unfinished.outputs.result }}/${{ needs.evaluate-pre-unfinished.outputs.requested }}/${{ needs.evaluate-pre-unfinished.outputs.outcome }}
+          PR_CLEAN: ${{ needs.evaluate-pr-clean.outputs.result }}/${{ needs.evaluate-pr-clean.outputs.requested }}/${{ needs.evaluate-pr-clean.outputs.outcome }}
+          PR_BLOCKED: ${{ needs.evaluate-pr-blocked.outputs.result }}/${{ needs.evaluate-pr-blocked.outputs.requested }}/${{ needs.evaluate-pr-blocked.outputs.outcome }}
           PUBLISHED: ${{ needs.evaluate-post-published.outputs.result }}/${{ needs.evaluate-post-published.outputs.requested }}/${{ needs.evaluate-post-published.outputs.outcome }}
           UNPUBLISHED: ${{ needs.evaluate-post-unpublished.outputs.result }}/${{ needs.evaluate-post-unpublished.outputs.requested }}/${{ needs.evaluate-post-unpublished.outputs.outcome }}
           CLEAN_RUN: ${{ needs.evaluate-pre-clean.outputs.run-id }}
@@ -623,6 +652,8 @@ jobs:
           expect "pre-release asks again on a re-run, and passes" "${AGAIN}" "pass/true/success"
           expect "pre-release fails on an ERROR, so the release does not run" "${BLOCKED}" "blocked/true/failure"
           expect "pre-release fails closed when the evaluation never finishes" "${UNFINISHED}" "timeout/true/failure"
+          expect "pull-request passes a clean evaluation" "${PR_CLEAN}" "pass/true/success"
+          expect "pull-request fails the pull request's check on an ERROR" "${PR_BLOCKED}" "blocked/true/failure"
           expect "post-release asks for the published release" "${PUBLISHED}" "requested/true/success"
           expect "post-release skips, asking nothing, when nothing was published" "${UNPUBLISHED}" "skipped/false/success"
           [ -n "${CLEAN_RUN}" ] && [ -n "${CLEAN_MESSAGE}" ] && echo "ok: the pass names its run and request" \

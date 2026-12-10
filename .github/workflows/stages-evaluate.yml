@@ -1,7 +1,14 @@
 # The pipeline's evaluation stages (README, "Evaluation stages"): ask
 # api-kaianolevine-com for a deterministic conformance evaluation of one
-# commit, in one release phase.
+# commit, in one phase.
 #
+#   pull-request  evaluate-pr, after `build` on the promote pull request
+#                 (base main, head dev), on the pull request's head commit.
+#                 It waits and fails as pre-release does, so a finding that
+#                 would stop the release shows on the pull request while it
+#                 is open. It gates nothing: the merge to main still runs
+#                 evaluate-pre. The API keeps a pull-request evaluation's
+#                 findings out of the repository's state on main.
 #   pre-release   evaluate-pre, after `build` and before `release`, on the
 #                 commit about to be released. It waits for the outcome and
 #                 fails when the evaluation holds a CRITICAL or ERROR finding,
@@ -36,9 +43,20 @@
 # blocked evaluation fails the stage without failing its own run: the
 # failing step is let through, and `outcome` still reports it.
 #
-# pipeline.yml calls it twice:
+# pipeline.yml calls it three times:
 #
 #   jobs:
+#     evaluate-pr:
+#       needs: [build]
+#       if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra'
+#       permissions: {}
+#       uses: mini-app-polis/.github/.github/workflows/stages-evaluate.yml@v3
+#       with:
+#         phase: pull-request
+#         sha: ${{ github.event.pull_request.head.sha }}
+#       secrets:
+#         api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+#
 #     evaluate-pre:
 #       needs: [build]
 #       if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -74,11 +92,11 @@ on:
   workflow_call:
     inputs:
       phase:
-        description: "pre-release (evaluate-pre: wait, and gate the release) or post-release (evaluate-post: ask and report)."
+        description: "pre-release (evaluate-pre: wait, and gate the release), post-release (evaluate-post: ask and report) or pull-request (evaluate-pr: wait, and fail the promote pull request's check)."
         type: string
         required: true
       sha:
-        description: "The full commit sha to evaluate. pre-release: the commit about to be released. post-release: the release stage's sha."
+        description: "The full commit sha to evaluate. pre-release: the commit about to be released. post-release: the release stage's sha. pull-request: the pull request's head commit."
         type: string
         required: true
       version:
@@ -124,15 +142,15 @@ on:
       evaluate-timeout-seconds:
         # A deterministic evaluation finishes within a minute of being
         # picked up; the rest is the queue and a cold start.
-        description: "pre-release: how long to wait for the outcome before failing closed."
+        description: "pre-release and pull-request: how long to wait for the outcome before failing closed."
         type: number
         default: 300
       poll-initial-seconds:
-        description: "pre-release: the first wait between reads; it doubles each read."
+        description: "pre-release and pull-request: the first wait between reads; it doubles each read."
         type: number
         default: 5
       poll-max-seconds:
-        description: "pre-release: the longest wait between reads."
+        description: "pre-release and pull-request: the longest wait between reads."
         type: number
         default: 20
     secrets:
@@ -141,7 +159,7 @@ on:
         required: false
     outputs:
       result:
-        description: "pre-release: pass, blocked, timeout, unsupported or not-requested. post-release: requested, not-requested, or skipped when nothing was published."
+        description: "pre-release and pull-request: pass, blocked, timeout, unsupported or not-requested. post-release: requested, not-requested, or skipped when nothing was published."
         value: ${{ jobs.evaluate.outputs.result }}
       requested:
         description: "\"true\" when the API accepted a request from this run, \"false\" otherwise."
@@ -150,7 +168,7 @@ on:
         description: "The queue message the request became: the evaluation's id until it has a run."
         value: ${{ jobs.evaluate.outputs.message-id }}
       run-id:
-        description: "pre-release: the run the outcome was read from, which the findings are filed under."
+        description: "pre-release and pull-request: the run the outcome was read from, which the findings are filed under."
         value: ${{ jobs.evaluate.outputs.run-id }}
       outcome:
         description: "The evaluate job's status (success or failure), for the self-test, which runs a case meant to fail."
@@ -198,16 +216,20 @@ jobs:
           case "${PHASE}" in
             pre-release)
               ref="${GITHUB_REF_NAME}" ;;
+            # The pull request's head branch, for the record; the sha is
+            # what is read.
+            pull-request)
+              ref="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" ;;
             post-release)
               if [ "${PUBLISHED}" != true ]; then
                 skip=true
                 reason="No release was published by this run (published: '${PUBLISHED:-empty}'), so there is no release to evaluate."
               fi
               ref="${TAG:-${VERSION:+v${VERSION}}}" ;;
-            *) fail "phase is '${PHASE}': it is pre-release or post-release." ;;
+            *) fail "phase is '${PHASE}': it is pre-release, post-release or pull-request." ;;
           esac
           if [ "${skip}" = false ]; then
-            [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || fail "sha is '${SHA}': pass the full commit sha (pre-release: github.sha; post-release: the release stage's sha)."
+            [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || fail "sha is '${SHA}': pass the full commit sha (pre-release: github.sha; post-release: the release stage's sha; pull-request: github.event.pull_request.head.sha)."
             # A profile that cuts no release (terraform-infra) passes the
             # ref it applied as the tag, and no version.
             if [ "${PHASE}" = post-release ] && [ -z "${VERSION}" ] && [ -z "${TAG}" ]; then
@@ -266,7 +288,7 @@ jobs:
           org: ${{ steps.plan.outputs.org }}
           sha: ${{ inputs.sha }}
           ref: ${{ steps.plan.outputs.ref }}
-          wait: ${{ inputs.phase == 'pre-release' }}
+          wait: ${{ inputs.phase != 'post-release' }}
           timeout-seconds: ${{ inputs.evaluate-timeout-seconds }}
           initial-seconds: ${{ inputs.poll-initial-seconds }}
           max-seconds: ${{ inputs.poll-max-seconds }}
@@ -317,7 +339,8 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # pre-release gates: only a pass lets the release run. post-release
+      # pre-release gates: only a pass lets the release run. pull-request
+      # fails the same way, on the pull request's check. post-release
       # reports: only a request the API did not accept fails it, because a
       # dropped request leaves the release unevaluated while looking fine.
       #
@@ -335,7 +358,7 @@ jobs:
         run: |
           set -euo pipefail
           case "${PHASE}:${RESULT}" in
-            pre-release:pass|post-release:requested)
+            pre-release:pass|pull-request:pass|post-release:requested)
               echo "${PHASE}: ${RESULT}" ;;
             *)
               echo "::error title=evaluate ${PHASE}: ${RESULT}::${REASON:-the stage stopped before it asked}"

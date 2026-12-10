@@ -84,8 +84,8 @@ def valid(body: dict) -> str:
     """What the API would refuse in the stage's request, or empty."""
     if body.get("mode") != "deterministic":
         return "mode must be deterministic"
-    if body.get("phase") not in ("pre-release", "post-release"):
-        return "phase must be pre-release or post-release"
+    if body.get("phase") not in ("pre-release", "post-release", "pull-request"):
+        return "phase must be pre-release, post-release or pull-request"
     if not re.fullmatch(r"[0-9a-f]{40}", body.get("sha") or ""):
         return "sha must be the full commit sha"
     if not body.get("repo") or not body.get("org") or not body.get("ref"):
