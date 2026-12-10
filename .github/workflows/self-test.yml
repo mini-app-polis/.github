@@ -632,10 +632,57 @@ jobs:
   # One result for the whole stage, so main's ruleset can require one check
   # whose name does not change as jobs are added above. It runs whatever
   # happened, and passes only if every job it needs passed.
+  # detect-language.yml, which required.yml calls, against one fixture of
+  # each kind it tells apart: Python with uv, Node with npm, and neither.
+  detect-language-python:
+    uses: $/.github/workflows/detect-language.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: fixtures/python-service
+
+  detect-language-node:
+    uses: $/.github/workflows/detect-language.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: fixtures/astro-site
+
+  detect-language-none:
+    uses: $/.github/workflows/detect-language.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: fixtures/terraform-infra
+
+  detect-language:
+    name: detect language
+    needs: [detect-language-python, detect-language-node, detect-language-none]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Each fixture is read as its kind
+        env:
+          PYTHON: ${{ needs.detect-language-python.outputs.language }}/${{ needs.detect-language-python.outputs.package-manager }}
+          NODE: ${{ needs.detect-language-node.outputs.language }}/${{ needs.detect-language-node.outputs.package-manager }}
+          NONE: ${{ needs.detect-language-none.outputs.language }}/${{ needs.detect-language-none.outputs.package-manager }}
+        run: |
+          set -euo pipefail
+          failed=0
+          check() {
+            if [ "$2" = "$3" ]; then echo "$1: $2"
+            else echo "::error::$1 was read as '$2', expected '$3'."; failed=1; fi
+          }
+          check python-service "${PYTHON}" python/uv
+          check astro-site "${NODE}" typescript/npm
+          check terraform-infra "${NONE}" python/pip
+          exit "${failed}"
+
   gate:
     name: gate
     if: always()
-    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture]
+    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture, detect-language]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

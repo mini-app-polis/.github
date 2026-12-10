@@ -1,0 +1,62 @@
+# The language and package manager of the repository under test, read from
+# its files: Python where there is a pyproject.toml (uv with a uv.lock, pip
+# otherwise), Node where there is a package.json (pnpm with a
+# pnpm-lock.yaml, npm otherwise), and otherwise the Python audit with pip,
+# which finds no dependencies and says so.
+#
+# required.yml calls it, since a ruleset workflow has no profile to map
+# the way stages-test.yml does; self-test.yml runs it against fixtures.
+name: detect-language
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "The directory, within the checkout, holding the repository to read. For this repository's fixtures; callers leave it."
+        type: string
+        default: "."
+    outputs:
+      language:
+        description: "python or typescript, as security.yml takes it."
+        value: ${{ jobs.detect.outputs.language }}
+      package-manager:
+        description: "uv, pip, pnpm or npm, as security.yml takes it."
+        value: ${{ jobs.detect.outputs.package-manager }}
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: detect language
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      language: ${{ steps.detect.outputs.language }}
+      package-manager: ${{ steps.detect.outputs.package-manager }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect the language
+        id: detect
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          if [ -f pyproject.toml ]; then
+            language=python
+            if [ -f uv.lock ]; then pm=uv; else pm=pip; fi
+          elif [ -f package.json ]; then
+            language=typescript
+            if [ -f pnpm-lock.yaml ]; then pm=pnpm; else pm=npm; fi
+          else
+            language=python; pm=pip
+          fi
+          echo "Auditing as ${language} (${pm})."
+          {
+            echo "language=${language}"
+            echo "package-manager=${pm}"
+          } >> "$GITHUB_OUTPUT"

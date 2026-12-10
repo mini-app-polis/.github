@@ -1,20 +1,20 @@
 # Moves the fleet onto a new release of its own libraries the day it ships.
 #
 # common-python-utils (miniapppolis-common-utils) and identity
-# (miniapppolis-identity) publish to PyPI from their release jobs, or, once
-# on the pipeline, from their publish jobs (the pypi-publish action). Every
+# (miniapppolis-identity) publish to PyPI from their publish jobs (the
+# pypi-publish action), after the pipeline. Every
 # consumer declares a range — `miniapppolis-common-utils>=5,<6` — and its
 # uv.lock decides which release it actually runs, so a new release reaches
 # nobody until each consumer re-locks. Dependabot did that on a daily
 # schedule: up to a day late, and on days with no release it only spent a
 # run finding nothing. The release itself is the event that matters, so the
-# release says so instead.
+# rollout is part of the release's own run.
 #
-#   1. trigger — the library's release job (or the pypi-publish action),
-#      once a new version is on PyPI in that run, sends a `commons-released`
-#      repository_dispatch here with the package and version. By hand, run it
-#      from the Actions tab with a package, and optionally a version (empty
-#      means PyPI's latest) and one repository.
+#   1. trigger — the library's ci.yml calls this once its publish job has
+#      put the release on PyPI (`needs: [pipeline, publish]`), so the
+#      release run shows the rollout beside the publish (ADR-0017). By hand,
+#      run it from the Actions tab here with a package, and optionally a
+#      version (empty means PyPI's latest) and one repository.
 #   2. wait — `uv publish` returns when PyPI accepts the upload, and PyPI's
 #      CDN can lag it by minutes. Re-locking inside that window resolves the
 #      previous release and quietly does nothing; a pull request opened
@@ -51,25 +51,41 @@
 # nothing, and the range is a person's to widen. A job fails only when the
 # index never served the version, or uv rewrote more than the package.
 #
-# Event-driven only. There is deliberately no schedule: a day with no release
-# has nothing to do. A release whose dispatch did not land is recovered by
-# running this by hand with that package and version.
+# Release-driven only. There is deliberately no schedule: a day with no
+# release has nothing to do. A rollout that failed is recovered by
+# re-running its job in the library's release run, or by running this by
+# hand with that package and version.
+#
+# The scripts are this repository's, at this workflow's commit, through the
+# fleet-scripts action: called from a library, the run's checkout would be
+# the library's.
 #
 # Runs as the promote App (the org secrets dependency-fix, promote and
 # automerge use): GITHUB_TOKEN cannot reach other repositories, and a push
 # made with it starts no workflows, so the pull request would never get the
 # CI run automerge waits for. The App needs Contents and Pull requests read
 # and write on every fleet repository, and the two org secrets must be
-# visible to this repository. The libraries' release jobs mint a token from
-# the same App for this repository (Contents: write, which
-# repository_dispatch requires), so the App must be installed on .github too.
+# visible to the libraries that call this (`secrets: inherit`) and to this
+# repository, for a manual run.
 
 name: commons-update
-run-name: commons-update ${{ github.event.client_payload.package || inputs.package }} ${{ github.event.client_payload.version || inputs.version || 'latest' }}
+run-name: commons-update ${{ inputs.package }} ${{ inputs.version || 'latest' }}
 
 on:
-  repository_dispatch:
-    types: [commons-released]
+  workflow_call:
+    inputs:
+      package:
+        description: "The library whose release to roll out."
+        type: string
+        required: true
+      version:
+        description: "Version to move to. Empty takes PyPI's latest."
+        type: string
+        default: ""
+      repository:
+        description: "Only this repository (name, without the org). Empty runs every consumer."
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       package:
@@ -99,7 +115,7 @@ env:
   npm_config_fetch_retry_mintimeout: "10000"
   npm_config_fetch_retry_maxtimeout: "60000"
   ORG: mini-app-polis
-  # The libraries this may roll out. A dispatch naming anything else fails.
+  # The libraries this may roll out. A run naming anything else fails.
   PACKAGES: miniapppolis-common-utils miniapppolis-identity
   # After PyPI first serves a release, how long to wait before any consumer
   # re-locks and opens a pull request. Raise it if PRs still fail their
@@ -120,14 +136,13 @@ jobs:
       trigger: ${{ steps.trigger.outputs.trigger }}
       repos: ${{ steps.list.outputs.repos }}
     steps:
-      # This repository, for the script.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: fleet
+      # This repository at this workflow's commit, for the scripts.
+      - id: fleet
+        uses: $/.github/actions/fleet-scripts
 
       - name: Check the package
         env:
-          PKG: ${{ github.event.client_payload.package || inputs.package }}
+          PKG: ${{ inputs.package }}
         run: |
           case " $PACKAGES " in
             *" $PKG "*) echo "Rolling out $PKG." ;;
@@ -137,30 +152,25 @@ jobs:
       - name: Wait for PyPI to serve the release
         id: resolve
         env:
-          PKG: ${{ github.event.client_payload.package || inputs.package }}
-          VERSION: ${{ github.event.client_payload.version || inputs.version }}
-        run: python3 fleet/scripts/commons-update.py resolve "$PKG" "$VERSION" --settle "$SETTLE_SECONDS"
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          PKG: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+        run: python3 "${FLEET_DIR}/scripts/commons-update.py" resolve "$PKG" "$VERSION" --settle "$SETTLE_SECONDS"
 
-      # What the pull request says started it. The payload comes from a
-      # library's release job, but it is still checked before it is quoted.
+      # What the pull request says started it: the library's release run,
+      # which calls this after its publish job, or a manual run here.
       - name: Describe the trigger
         id: trigger
         env:
           PKG: ${{ steps.resolve.outputs.package }}
           VERSION: ${{ steps.resolve.outputs.version }}
-          SOURCE: ${{ github.event.client_payload.repository }}
-          SOURCE_RUN: ${{ github.event.client_payload.run_url }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = repository_dispatch ] \
-             && [[ "$SOURCE" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
-             && [[ "$SOURCE_RUN" =~ ^https://github\.com/[A-Za-z0-9._/-]+$ ]]; then
-            trigger="the release of ${PKG} ${VERSION} by ${SOURCE} (${SOURCE_RUN}), rolled out by ${RUN}"
-          elif [ "$GITHUB_EVENT_NAME" = repository_dispatch ]; then
-            trigger="a commons-released dispatch for ${PKG} ${VERSION}, rolled out by ${RUN}"
-          else
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             trigger="a manual run by ${GITHUB_ACTOR} for ${PKG} ${VERSION} (${RUN})"
+          else
+            trigger="the release of ${PKG} ${VERSION} by ${GITHUB_REPOSITORY}, rolled out in its release run (${RUN})"
           fi
           echo "trigger=$trigger" >> "$GITHUB_OUTPUT"
           { echo "## commons-update: ${PKG} ${VERSION}"; echo; echo "Triggered by ${trigger}."; } >> "$GITHUB_STEP_SUMMARY"
@@ -171,7 +181,7 @@ jobs:
           PRIVATE_KEY: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
         run: |
           if [ -z "$CLIENT_ID" ] || [ -z "$PRIVATE_KEY" ]; then
-            echo "::error::PROMOTE_APP_CLIENT_ID and PROMOTE_APP_PRIVATE_KEY must be org secrets visible to this repository."
+            echo "::error::PROMOTE_APP_CLIENT_ID and PROMOTE_APP_PRIVATE_KEY must be org secrets visible to ${GITHUB_REPOSITORY}."
             exit 1
           fi
 
@@ -192,6 +202,7 @@ jobs:
       - name: List repositories whose dev lock uses the package
         id: list
         env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PKG: ${{ steps.resolve.outputs.package }}
           ONLY: ${{ inputs.repository }}
@@ -202,7 +213,7 @@ jobs:
             [ -n "$ONLY" ] && [ "$name" != "$ONLY" ] && continue
             if gh api -H "Accept: application/vnd.github.raw+json" \
                  "repos/${ORG}/${name}/contents/uv.lock?ref=dev" 2>/dev/null \
-               | python3 fleet/scripts/commons-update.py consumes "$PKG" -; then
+               | python3 "${FLEET_DIR}/scripts/commons-update.py" consumes "$PKG" -; then
               repos+=("$name")
             fi
           done < <(gh api --paginate /installation/repositories \
@@ -239,10 +250,9 @@ jobs:
       VERSION: ${{ needs.discover.outputs.version }}
       BRANCH: commons-update/${{ needs.discover.outputs.package }}
     steps:
-      # This repository, for the scripts.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: fleet
+      # This repository at this workflow's commit, for the scripts.
+      - id: fleet
+        uses: $/.github/actions/fleet-scripts
 
       - name: Mint an App token for ${{ matrix.repo }}
         id: app-token
@@ -273,12 +283,13 @@ jobs:
           # The target's own `[tool.uv] required-version`, so the re-lock is
           # written by the uv its lock is pinned to. setup-uv looks in the
           # workspace root by default, and nothing is checked out there:
-          # this repository is at fleet/ and the target at target/.
+          # the target is at target/.
           version-file: target/pyproject.toml
 
       - name: Re-lock ${{ needs.discover.outputs.package }}
         id: bump
         env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
           TRIGGER: ${{ needs.discover.outputs.trigger }}
         run: |
           set -euo pipefail
@@ -289,7 +300,7 @@ jobs:
             git -C target show FETCH_HEAD:uv.lock > branch-uv.lock 2>/dev/null || rm -f branch-uv.lock
           fi
           rc=0
-          python fleet/scripts/commons-update.py bump target "$PKG" "$VERSION" \
+          python "${FLEET_DIR}/scripts/commons-update.py" bump target "$PKG" "$VERSION" \
             --branch-lock branch-uv.lock || rc=$?
           cat commons-report.md >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
@@ -298,10 +309,11 @@ jobs:
         if: steps.bump.outputs.changed == 'true'
         working-directory: target
         env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SLUG: ${{ steps.app-token.outputs.app-slug }}
           REPO: ${{ env.ORG }}/${{ matrix.repo }}
-        run: bash ../fleet/scripts/open-lock-pr.sh "$REPO" "$BRANCH" ../commons-subject.txt ../commons-body.md
+        run: bash "${FLEET_DIR}/scripts/open-lock-pr.sh" "$REPO" "$BRANCH" ../commons-subject.txt ../commons-body.md
 
       - name: Close a pull request dev no longer needs
         if: steps.bump.outputs.close_stale == 'true'

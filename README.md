@@ -944,8 +944,9 @@ publishing: a publisher on PyPI names the repository, the workflow file and
 the environment, and PyPI checks the workflow against the OIDC token's
 `job_workflow_ref`, the file that defines the job. A job in `pipeline.yml`
 is defined in this repository, so PyPI refuses it, whatever the caller. So
-the library's `ci.yml` has one job beside `pipeline`, and the
-`pypi-publish` action is everything it does:
+the library's `ci.yml` has a `publish` job after `pipeline`, and the
+`pypi-publish` action is everything it does; a `commons-update` job after
+it re-locks the fleet onto the release (see commons-update):
 
 ```yaml
   publish:
@@ -966,8 +967,16 @@ the library's `ci.yml` has one job beside `pipeline`, and the
           artifact-name: ${{ needs.pipeline.outputs.artifact-name }}
           artifact-digest: ${{ needs.pipeline.outputs.artifact-digest }}
           version: ${{ needs.pipeline.outputs.version }}
-          app-client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
-          app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+
+  commons-update:
+    needs: [pipeline, publish]
+    permissions:
+      contents: read
+    uses: mini-app-polis/.github/.github/workflows/commons-update.yml@v3
+    with:
+      package: miniapppolis-common-utils
+      version: ${{ needs.pipeline.outputs.version }}
+    secrets: inherit
 ```
 
 It runs on `main` once `release` has published, in the same run. The
@@ -988,10 +997,8 @@ action:
    fleet's uv, skipping any file PyPI already has;
 5. waits until PyPI serves the release with these files (its CDN can lag
    the upload by minutes), which is this profile's verify;
-6. sends `commons-released` to this repository as the promote App, so
-   `commons-update.yml` re-locks the fleet onto the release. It is sent
-   whether this run published or PyPI already had the files, so a re-run
-   after a failed notice sends it, and a second notice changes nothing.
+6. stops there: the `commons-update` job after it re-locks the fleet onto
+   the release, in the same run, once PyPI serves it.
 
 Re-running the job is safe at every step. The decisions are `pypi.sh`
 beside the action, which `scripts/test-pypi-publish.sh` proves against a
@@ -2355,7 +2362,7 @@ it already carries the same lock on the current `dev`.
 | Workflow | Trigger | Re-locks | Branch |
 |---|---|---|---|
 | `dependency-fix.yml` | once a day (10:23 UTC), or by hand | each package the dependency audit (SEC-003) flags, to the smallest version that clears it | `security-fix/deps` |
-| `commons-update.yml` | a `commons-released` repository_dispatch from a library's `publish` job, or by hand | one fleet library, to the version just released | `commons-update/<package>` |
+| `commons-update.yml` | a library's release run, as its `commons-update` job after `publish`, or by hand | one fleet library, to the version just released | `commons-update/<package>` |
 
 ### dependency-fix in a pnpm repository
 
@@ -2380,11 +2387,14 @@ The pull request carries `package.json` and `pnpm-lock.yaml`.
 ### commons-update
 
 common-python-utils (`miniapppolis-common-utils`) and identity
-(`miniapppolis-identity`) dispatch `commons-released` from their `publish`
-jobs: the `pypi-publish` action sends it once PyPI serves the version the
-pipeline released (see Publishing a Python library). The payload is the
-package, the version, the releasing repository and its run URL. There is no schedule: Dependabot's
-daily check for these two packages is what this replaces.
+(`miniapppolis-identity`) call `commons-update.yml` from their `ci.yml`, as
+a `commons-update` job after `publish`, with the package and the version
+the pipeline released (see Publishing a Python library). The rollout is a
+job of the release's own run, so that run shows the publish and the bump
+pull requests together. Its scripts are this repository's at the
+workflow's commit, through the `fleet-scripts` action. There is no
+schedule: Dependabot's daily check for these two packages is what this
+replaces.
 
 For that package and version it:
 
@@ -2417,10 +2427,9 @@ What it will not do, by design:
   newer one, and one concurrency group per package and repository keeps two
   quick releases from racing on the same branch.
 
-By hand, from the Actions tab: pick the package, and optionally a version
-and one repository. This is also how a release whose dispatch failed is
-finished — the library's `publish` job says so, with the version, when it
-cannot send the dispatch.
+A rollout that failed is re-run from the library's release run (its
+`commons-update` job). By hand, from the Actions tab here: pick the
+package, and optionally a version and one repository.
 
 ### What both need
 
@@ -2428,9 +2437,6 @@ cannot send the dispatch.
   and Pull requests read and write. The pull requests are opened and
   pushed as the App because a push made with `GITHUB_TOKEN` starts no
   workflows, so the pull request would never get the CI automerge waits on.
-- For `commons-update`, the App also installed on **this** repository with
-  Contents: write: the libraries' `publish` jobs mint a token for `.github`
-  to send the dispatch, and `repository_dispatch` requires Contents: write.
 - The org secrets `PROMOTE_APP_CLIENT_ID` and `PROMOTE_APP_PRIVATE_KEY`,
   written by Doppler's GitHub sync and visible to every repository.
 

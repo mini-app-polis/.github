@@ -1,6 +1,5 @@
 # Publishes a python-library release to PyPI from the build's artifact, by
-# trusted publishing, and tells the fleet it is out (README, "Publishing a
-# Python library").
+# trusted publishing (README, "Publishing a Python library").
 #
 # This is an action, not a stage of pipeline.yml, because of where PyPI
 # looks. A trusted publisher on PyPI names the repository, the workflow
@@ -31,23 +30,32 @@
 #           artifact-name: ${{ needs.pipeline.outputs.artifact-name }}
 #           artifact-digest: ${{ needs.pipeline.outputs.artifact-digest }}
 #           version: ${{ needs.pipeline.outputs.version }}
-#           app-client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
-#           app-private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+#
+#   # The fleet re-locks onto the release, in the same run.
+#   commons-update:
+#     needs: [pipeline, publish]
+#     permissions:
+#       contents: read
+#     uses: mini-app-polis/.github/.github/workflows/commons-update.yml@v3
+#     with:
+#       package: <the library's name on PyPI>
+#       version: ${{ needs.pipeline.outputs.version }}
+#     secrets: inherit
 #
 # It takes the artifact by digest from the run, so what PyPI gets is what
 # was built and tested. It reads what PyPI has of the release first: the
 # same files are not sent again, a publish that stopped partway sends the
 # rest, and other bytes under the same version fail, since PyPI never
-# replaces a file. It then waits until PyPI serves the version, and sends
-# the fleet the commons-released notice (commons-update.yml re-locks every
-# consumer onto it). Re-running the job is safe at every point.
+# replaces a file. It then waits until PyPI serves the version, so the job
+# after it (commons-update.yml) re-locks the fleet onto a release PyPI
+# already serves. Re-running the job is safe at every point.
 #
 # mode: check makes only the token exchange, and changes nothing: a job that
 # runs before the pipeline releases can use it, so a trusted publisher that
 # does not match stops the release before a version number is spent.
 
 name: pypi-publish
-description: Publish a python-library release's artifact to PyPI by trusted publishing, and tell the fleet.
+description: Publish a python-library release's artifact to PyPI by trusted publishing.
 
 inputs:
   mode:
@@ -61,15 +69,6 @@ inputs:
     default: ""
   version:
     description: "publish: the release's version, X.Y.Z: the pipeline's version output."
-    default: ""
-  fleet-notice:
-    description: "publish: send commons-released to mini-app-polis/.github once the version is on PyPI, so the fleet re-locks onto it."
-    default: "true"
-  app-client-id:
-    description: "publish, with fleet-notice: the promote App's client ID (PROMOTE_APP_CLIENT_ID), which may dispatch to mini-app-polis/.github."
-    default: ""
-  app-private-key:
-    description: "publish, with fleet-notice: the promote App's private key (PROMOTE_APP_PRIVATE_KEY)."
     default: ""
   index-url:
     description: "PyPI's base URL."
@@ -241,41 +240,6 @@ runs:
           fi
           sleep 20
         done
-
-    - name: Mint an App token for mini-app-polis/.github
-      id: app
-      if: inputs.mode == 'publish' && inputs.fleet-notice == 'true'
-      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-      with:
-        client-id: ${{ inputs.app-client-id }}
-        private-key: ${{ inputs.app-private-key }}
-        owner: mini-app-polis
-        repositories: .github
-        permission-contents: write
-
-    # Sent whether this run published or PyPI already had the release, so a
-    # re-run after a failed notice sends it. commons-update changes nothing
-    # in a repository already at the version, so a second notice is harmless.
-    - name: Tell the fleet
-      if: inputs.mode == 'publish' && inputs.fleet-notice == 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ steps.app.outputs.token }}
-        PACKAGE: ${{ steps.identify.outputs.name }}
-        VERSION: ${{ inputs.version }}
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      run: |
-        set -euo pipefail
-        if ! gh api repos/mini-app-polis/.github/dispatches \
-            -f event_type=commons-released \
-            -f "client_payload[package]=${PACKAGE}" \
-            -f "client_payload[version]=${VERSION}" \
-            -f "client_payload[repository]=${GITHUB_REPOSITORY}" \
-            -f "client_payload[run_url]=${RUN_URL}"; then
-          echo "::error::${PACKAGE} ${VERSION} is on PyPI, but the fleet was not told. Re-run this job, or run commons-update in mini-app-polis/.github by hand (package ${PACKAGE}, version ${VERSION})."
-          exit 1
-        fi
-        echo "Asked mini-app-polis/.github to roll out ${PACKAGE} ${VERSION}."
 
     - name: Result
       id: result

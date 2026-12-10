@@ -35,43 +35,12 @@ concurrency:
 
 jobs:
   # The target repository has no profile input here, so its language is
-  # read from its files, the way stages-test.yml maps a profile: Python
-  # where there is a pyproject.toml, Node where there is a package.json
-  # (with pnpm where there is a pnpm-lock.yaml, npm otherwise),
-  # and otherwise the Python audit with pip, which finds no dependencies
-  # and says so while the secret scan and static analysis still run.
+  # read from its files (detect-language.yml). Named in full at the current
+  # major's tag, like security.yml below.
   language:
-    name: detect language
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    uses: mini-app-polis/.github/.github/workflows/detect-language.yml@v3
     permissions:
       contents: read
-    outputs:
-      language: ${{ steps.detect.outputs.language }}
-      package-manager: ${{ steps.detect.outputs.package-manager }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Detect the language
-        id: detect
-        run: |
-          set -euo pipefail
-          if [ -f pyproject.toml ]; then
-            language=python
-            if [ -f uv.lock ]; then pm=uv; else pm=pip; fi
-          elif [ -f package.json ]; then
-            language=typescript
-            if [ -f pnpm-lock.yaml ]; then pm=pnpm; else pm=npm; fi
-          else
-            language=python; pm=pip
-          fi
-          echo "Auditing as ${language} (${pm})."
-          {
-            echo "language=${language}"
-            echo "package-manager=${pm}"
-          } >> "$GITHUB_OUTPUT"
 
   # A ruleset workflow runs in the target repository, where `$/` and `./`
   # both name that repository, so security.yml is named in full, at the
