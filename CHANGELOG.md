@@ -1,3 +1,10 @@
+## [3.51.2](https://github.com/mini-app-polis/.github/compare/v3.51.1...v3.51.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **test:** revert the note when every stage passed ([44c38cd](https://github.com/mini-app-polis/.github/commit/44c38cdd62d8a1e6174bdf607c83c156cc1f70c1))
+
 ## [3.51.1](https://github.com/mini-app-polis/.github/compare/v3.51.0...v3.51.1) (2026-12-10)
 
 
