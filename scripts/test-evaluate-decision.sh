@@ -4,7 +4,9 @@
 # and the request and poll against the stand-in API (stand-in.py) in each of
 # its scenarios: a clean evaluation passes, an ERROR blocks, findings that
 # are never closed time out, a missing route fails at once, and a refused
-# request is reported as not accepted. Nothing here reaches the real API.
+# request is reported as not accepted. A pull-request evaluation is asked
+# and read back by its own phase, and passes and blocks as pre-release
+# does. Nothing here reaches the real API.
 # Run by the self-test, and by hand:
 #
 #   bash scripts/test-evaluate-decision.sh
@@ -43,6 +45,9 @@ jq -e --arg sha "${SHA}" '. == {repo: "watcher-cog", org: "mini-app-polis", ref:
 b="$("${tool}" body post-release watcher-cog mini-app-polis "${SHA}" v1.4.0)"
 jq -e '.phase == "post-release" and .ref == "v1.4.0"' <<< "${b}" > /dev/null \
   && pass "a post-release body names the release" || fail "post-release body: ${b}"
+b="$("${tool}" body pull-request watcher-cog mini-app-polis "${SHA}" dev)"
+jq -e --arg sha "${SHA}" '.phase == "pull-request" and .sha == $sha and .ref == "dev"' <<< "${b}" > /dev/null \
+  && pass "a pull-request body pins the pull request's head commit" || fail "pull-request body: ${b}"
 refuses "an unknown phase" "${tool}" body mid-release watcher-cog mini-app-polis "${SHA}" main
 refuses "an abbreviated sha" "${tool}" body pre-release watcher-cog mini-app-polis 0123456 main
 refuses "an upper-case sha" "${tool}" body pre-release watcher-cog mini-app-polis "${SHA^^}" main
@@ -99,7 +104,8 @@ start_server() {
   export EVALUATE_API_URL="http://127.0.0.1:${port}"
   for _ in $(seq 1 50); do curl -s -o /dev/null "${EVALUATE_API_URL}/health" && break; sleep 0.1; done
 }
-body="$("${tool}" body pre-release watcher-cog mini-app-polis "${SHA}" main)"
+phase=pre-release
+body="$("${tool}" body "${phase}" watcher-cog mini-app-polis "${SHA}" main)"
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run() {
   # scenario, then poll's timeout initial max; prints exit:verdict, and
@@ -108,7 +114,7 @@ run() {
   shift
   start_server "${scenario}"
   EVALUATE_API_KEY=fake-key "${tool}" request "${body}" > "${work}/message" 2> "${work}/request.err" || { echo "request-failed:$(cat "${work}/request.err")"; return; }
-  out="$("${tool}" poll "$@" watcher-cog "${SHA}" pre-release "${since}" 2> /dev/null)" || st=$?
+  out="$("${tool}" poll "$@" watcher-cog "${SHA}" "${phase}" "${since}" 2> /dev/null)" || st=$?
   echo "${out}" > "${work}/poll.out"
   echo "${st}:$(line 1 <<< "${out}")"
 }
@@ -136,6 +142,22 @@ start=$(date +%s)
 got="$(run missing 30 1 1)"
 took=$(( $(date +%s) - start ))
 [ "${got}" = 4:unsupported ] && [ "${took}" -le 3 ] && pass "no outcome route fails at once" || fail "missing: ${got} after ${took}s"
+
+# A pull-request evaluation: asked and read back as pull-request, never as
+# pre-release, and decided the same way.
+phase=pull-request
+body="$("${tool}" body "${phase}" watcher-cog mini-app-polis "${SHA}" dev)"
+got="$(run clean 10 1 1)"
+[ "${got}" = 0:pass ] && pass "a clean pull-request evaluation passes" || fail "pull-request clean: ${got}"
+jq -se --arg sha "${SHA}" '(map(select(.method == "POST")) | length == 1 and .[0].body.phase == "pull-request" and .[0].body.sha == $sha)
+    and (map(select(.method == "GET" and .path == "/v1/evaluations/runs/outcome")) | all(.query.phase == "pull-request" and .query.sha == $sha))' \
+  "${work}/record.jsonl" > /dev/null \
+  && pass "a pull-request evaluation is asked and read for its own phase" || fail "pull-request record: $(cat "${work}/record.jsonl")"
+got="$(run blocking 10 1 1)"
+[ "${got}" = 1:blocked ] && pass "an ERROR blocks a pull-request evaluation" || fail "pull-request blocking: ${got}"
+[[ "$(line 3 < "${work}/poll.out")" == *"ERROR CD-026"* ]] && pass "the pull-request block names the finding" || fail "pull-request block reason: $(line 3 < "${work}/poll.out")"
+phase=pre-release
+body="$("${tool}" body "${phase}" watcher-cog mini-app-polis "${SHA}" main)"
 
 stop_server
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"

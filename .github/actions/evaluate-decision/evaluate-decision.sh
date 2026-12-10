@@ -4,8 +4,9 @@
 #
 #   body <phase> <repo> <org> <sha> <ref>
 #       The JSON POST /v1/evaluations/runs takes: always the deterministic
-#       engine, the commit pinned by its full sha, and the release phase.
-#       Refuses a phase other than pre-release or post-release and a sha
+#       engine, the commit pinned by its full sha, and the phase.
+#       Refuses a phase other than pre-release, post-release or
+#       pull-request and a sha
 #       that is not 40 lower-case hex characters: the outcome is read back
 #       by the exact sha asked for, so an abbreviated one would be asked
 #       for and then never found.
@@ -71,8 +72,8 @@ body() {
   [ "$#" -eq 5 ] || usage
   local phase="$1" repo="$2" org="$3" sha="$4" ref="$5"
   case "${phase}" in
-    pre-release|post-release) ;;
-    *) echo "body: phase is '${phase}': it is pre-release or post-release" >&2; return 2 ;;
+    pre-release|post-release|pull-request) ;;
+    *) echo "body: phase is '${phase}': it is pre-release, post-release or pull-request" >&2; return 2 ;;
   esac
   if ! [[ "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
     echo "body: sha is '${sha}': the full 40-character commit sha, lower case" >&2

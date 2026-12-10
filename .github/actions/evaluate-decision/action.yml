@@ -1,5 +1,5 @@
 # The evaluation stages' request and wait (README, "Evaluation stages"): ask
-# api-kaianolevine-com to evaluate one commit in one release phase, and,
+# api-kaianolevine-com to evaluate one commit in one phase, and,
 # when asked to wait, read the outcome back with backoff until it decides
 # or the time is up. The decisions are evaluate-decision.sh beside this
 # file; scripts/test-evaluate-decision.sh proves them against stand-in.py.
@@ -32,11 +32,11 @@
 #   # then steps.evaluate.outputs.result is pass, blocked, timeout, ...
 
 name: evaluate-decision
-description: Ask for a deterministic evaluation of one commit in one release phase, and optionally wait for its outcome.
+description: Ask for a deterministic evaluation of one commit in one phase, and optionally wait for its outcome.
 
 inputs:
   phase:
-    description: "pre-release or post-release."
+    description: "pre-release, post-release or pull-request."
     required: true
   repo:
     description: "Repository name, without the org."

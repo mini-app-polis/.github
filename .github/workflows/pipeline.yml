@@ -32,7 +32,10 @@
 #                       (a python-library's own publish job then puts the
 #                       release on PyPI: README, "Publishing a Python library")
 #   push to dev         deploy to development, verify
-#   pull request        nothing after build
+#   pull request        nothing after build, except on the promote pull
+#                       request (base main, head dev): evaluate-pr, on its
+#                       head commit, which fails the pull request's check
+#                       on what would stop the release
 #
 #   shared-workflows    this repository: self-test (workflow static
 #                       analysis and the stages against a fixture per
@@ -41,7 +44,7 @@
 #   terraform-infra     cuts no release: plan (a test stage) on every
 #                       event; on a push to main, apply (deploy) in
 #                       production, verify, then evaluate-post; no
-#                       evaluate-pre and no release
+#                       evaluate-pr, no evaluate-pre and no release
 #
 # The caller grants the union of what the stages ask for: GitHub checks a
 # reusable workflow's permissions before any job's `if`, so every one of them
@@ -53,7 +56,8 @@
 #   PROMOTE_APP_CLIENT_ID,          release: it pushes its version commit and
 #   PROMOTE_APP_PRIVATE_KEY         tag as the promote App, the ruleset's
 #                                   bypass
-#   CI_VALIDATOR_API_KEY            evaluate-pre and evaluate-post
+#   CI_VALIDATOR_API_KEY            evaluate-pr, evaluate-pre and
+#                                   evaluate-post
 #   DISCORD_WEBHOOK_URL_ERRORS      verify's alarm
 #   CONTRACT_SUITE_API_KEY          contract, when contract-suite is set (a
 #                                   repository whose own suite uses another
@@ -432,6 +436,26 @@ jobs:
       pull-requests: read
       statuses: write
     uses: $/.github/workflows/self-test.yml
+
+  # The promote pull request (base main, head dev, from this repository):
+  # the pre-release evaluation's question, asked of the pull request's head
+  # commit while it is open, so what would stop the release after the merge
+  # shows on the pull request first. It gates nothing; evaluate-pre still
+  # gates the release. Pull requests into dev skip it, and so does
+  # terraform-infra, which has no pre-release evaluation to foretell.
+  evaluate-pr:
+    needs: build
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra'
+    permissions: {}
+    uses: $/.github/workflows/stages-evaluate.yml
+    with:
+      phase: pull-request
+      sha: ${{ github.event.pull_request.head.sha }}
+    secrets:
+      api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 
   # terraform-infra cuts no release, so nothing waits on a pre-release
   # evaluation: it is evaluated once main is applied.

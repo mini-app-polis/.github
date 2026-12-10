@@ -15,7 +15,7 @@ which runs the stages below as its jobs (see The canonical pipeline):
 | `release` | `release.yml` — semantic-release from the fleet's locked tooling |
 | `deploy` | `stages-deploy.yml` — put the build's artifact on the profile's target, unless it already runs that version (see Deploy stage); `lambda-deploy.yml` is its Lambda path, and still callable on its own |
 | `verify` | `stages-verify.yml` — ask the target, read-only, whether it runs the release (see Verify stage) |
-| `evaluate-pre`, `evaluate-post` | `stages-evaluate.yml` — a deterministic conformance evaluation of the commit before release, which gates it, and of the published release after `verify`, which reports (see Evaluation stages) |
+| `evaluate-pr`, `evaluate-pre`, `evaluate-post` | `stages-evaluate.yml` — a deterministic conformance evaluation of the promote pull request's head commit, which fails its check, of the commit before release, which gates it, and of the published release after `verify`, which reports (see Evaluation stages) |
 | `evaluate` | `evaluate.yml` — ask for the repository to be evaluated, without waiting: today's callers, and fleet passes |
 
 Two more sit outside the pipeline: `promote.yml` keeps a `dev` → `main`
@@ -147,6 +147,7 @@ separate workflows.
 | Security | `security` | every event | — | `build` |
 | Test gate | `test` | every event | `lint`, `unit`, `integration`, `contract`, `plan`, `security` | `build` |
 | Build | `build` | every event | `test` | everything after it |
+| Pull-request evaluation | `evaluate-pr` | the promote pull request (base `main`, head `dev`), except `terraform-infra` | `build` | — (its own check on the pull request) |
 | Pre-release evaluation | `evaluate-pre` | push to `main` | `build` | `release` |
 | Release | `release` | push to `main` | `build`, `evaluate-pre` | `deploy` on `main` |
 | Deploy | `deploy` | push to `dev` (development), push to `main` when `release` published (production) | `build`, and `release` on `main` | `verify` |
@@ -167,7 +168,8 @@ there. A target with no development environment (a Lambda with no
 development and say so. On `main`, a commit is built and tested again, evaluated before
 release, released, deployed to production behind the `production`
 environment, verified and evaluated after release. A pull request runs the
-stages up to `build` and deploys nothing.
+stages up to `build` and deploys nothing; the promote pull request from
+`dev` into `main` is also evaluated, by `evaluate-pr`.
 
 Release data reaches every later stage through job outputs in the same
 run: `evaluate-post` evaluates the version and commit `release` produced,
@@ -187,6 +189,7 @@ decides on the evaluation it asked for (see Evaluation stages).
 | `test` | the results of `lint`, `unit`, `integration`, `contract`, `plan` and `security` | a table of them in the job summary | it only reads them |
 | `security` | the commit; the profile's language and package manager | findings in the job summary | it changes nothing outside the run |
 | `build` | the commit; the profile's build | `artifact-name`, `artifact-digest`; the artifact (wheel, Lambda zip, container image or site bundle) and its SBOM, kept with the run | an artifact for this commit already in the run is reused, not rebuilt: it is checked against its seal and reported with the same digest |
+| `evaluate-pr` | `repo`, `sha` (the pull request's head commit), `phase: pull-request` | as `evaluate-pre` | as `evaluate-pre`; its findings never reach the repository's state on `main` |
 | `evaluate-pre` | `repo`, `sha`, `phase: pre-release` | `result` (`pass`, `blocked`, `timeout`, `unsupported` or `not-requested`); the evaluation's ids, `message-id` (the request) and `run-id` (the run its findings are filed under); the findings in the job summary | it only asks for an evaluation and reads it: a re-run asks again and decides on the newest evaluation of (repo, sha, phase) that started after its own request. The API does not yet answer a repeated request with the evaluation it already has, so a re-run costs a second evaluation, filed under its own run |
 | `release` | the commit | `published` (true or false), `version`, `tag`, `sha` | a tag already on this commit, or a release commit pushed on top of it, is this commit's release: the stage does not run semantic-release, finishes what is missing (the tag, the GitHub release, the major tag) and reports `published`, so the package publish and the fleet notice that run on it finish too, rather than cutting another. It cuts a release on `main` only |
 | `deploy` | `artifact-name`, `artifact-digest`, `environment` (`development` or `production`), `version` | `deployed-version`, `deployed` | it reads what the target runs first and skips when that is already this version; a failed deploy re-runs on its own and takes the same artifact by digest |
@@ -1016,10 +1019,26 @@ no `verifyConditionsCmd` that exchanges a token, since `release` runs in
 
 ### Evaluation stages
 
-`stages-evaluate.yml` is both evaluation stages, chosen by `phase`. Each asks
+`stages-evaluate.yml` is every evaluation stage, chosen by `phase`. Each asks
 api-kaianolevine-com (`POST /v1/evaluations/runs`) for a deterministic
 conformance evaluation of one commit, pinned by its full `sha`, and records
 the phase on every finding.
+
+- **`evaluate-pr`** (`phase: pull-request`) runs after `build` on the
+  promote pull request, the one `promote.yml` keeps open from `dev` into
+  `main`, each time it is opened or updated, on its head commit
+  (`github.event.pull_request.head.sha`). It waits and decides as
+  `evaluate-pre` does, and its job is a check on the pull request: it fails
+  on a `CRITICAL` or `ERROR` finding, naming the findings in its error and
+  listing every one in its summary, so what would stop the release is known
+  while the pull request is open, before the merge runs `evaluate-pre`. It
+  gates nothing itself: `evaluate-pre` still gates the release. The API
+  keeps a pull-request evaluation's findings out of the repository's
+  current findings and Pipeline Health, which describe `main`; they are
+  read only through the outcome. Pull requests into `dev` (commons-update,
+  dependency fixes, agent work) and from another repository skip it, and
+  so does `terraform-infra`, which cuts no release and has no
+  `evaluate-pre`.
 
 - **`evaluate-pre`** (`phase: pre-release`) runs on a push to `main` after
   `build`, on the commit about to be released, and gates `release`. It waits
@@ -1047,7 +1066,7 @@ after the repository's exemptions, deferrals and downgrades in its
 `evaluator.yaml`, so a rule is waived for a repository there, not here.
 
 **How it waits.** The request is answered before anything is evaluated, so
-`evaluate-pre` reads `GET /v1/evaluations/runs/outcome?repo=&sha=&phase=&since=`
+`evaluate-pre` and `evaluate-pr` read `GET /v1/evaluations/runs/outcome?repo=&sha=&phase=&since=`
 with backoff (from `poll-initial-seconds`, doubling, capped at
 `poll-max-seconds`). The API answers with the newest evaluation of that
 commit and phase that started at or after `since` (the moment the stage
@@ -1079,28 +1098,42 @@ like `GET /v1/evaluations`, it is public and read-only.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `phase` | required | `pre-release` or `post-release` |
-| `sha` | required | The full commit sha: `github.sha` before release, `release`'s `sha` after |
+| `phase` | required | `pre-release`, `post-release` or `pull-request` |
+| `sha` | required | The full commit sha: `github.sha` before release, `release`'s `sha` after, the pull request's head commit for `pull-request` |
 | `version`, `tag` | empty | `post-release`: `release`'s `version` (required when published) and `tag` (empty: `v<version>`) |
 | `published` | empty | `post-release`: `release`'s `published`; anything but `true` skips |
 | `repo`, `org` | the calling repository | What to evaluate |
 | `api-url` | `https://api.kaianolevine.com` | Base URL of api-kaianolevine-com |
 | `timeout-minutes` | `10` | How long the job may run |
-| `evaluate-timeout-seconds` | `300` | `pre-release`: how long to wait for a decision before failing closed. A deterministic evaluation finishes within a minute of being picked up |
-| `poll-initial-seconds`, `poll-max-seconds` | `5`, `20` | `pre-release`: the backoff between reads |
+| `evaluate-timeout-seconds` | `300` | `pre-release` and `pull-request`: how long to wait for a decision before failing closed. A deterministic evaluation finishes within a minute of being picked up |
+| `poll-initial-seconds`, `poll-max-seconds` | `5`, `20` | `pre-release` and `pull-request`: the backoff between reads |
 | `target` | `live` | `fake` is the self-test's stand-in. Consumers leave it, and `fake-scenario` and `expect-failure`, which only it takes |
 
 | Output | Meaning |
 |---|---|
-| `result` | `pre-release`: `pass`, `blocked`, `timeout`, `unsupported` or `not-requested`. `post-release`: `requested`, `not-requested` or `skipped` |
+| `result` | `pre-release` and `pull-request`: `pass`, `blocked`, `timeout`, `unsupported` or `not-requested`. `post-release`: `requested`, `not-requested` or `skipped` |
 | `requested` | `true` when the API accepted a request from this run |
 | `message-id` | The queue message the request became: the evaluation's id until it has a run |
-| `run-id` | `pre-release`: the run the outcome was read from, which its findings are filed under |
+| `run-id` | `pre-release` and `pull-request`: the run the outcome was read from, which its findings are filed under |
 
-Neither job uses the run's token, so each is called with `permissions: {}`.
-In `pipeline.yml`:
+No evaluation job uses the run's token, so each is called with
+`permissions: {}`. In `pipeline.yml`:
 
 ```yaml
+  evaluate-pr:
+    needs: build
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra'
+    permissions: {}
+    uses: $/.github/workflows/stages-evaluate.yml
+    with:
+      phase: pull-request
+      sha: ${{ github.event.pull_request.head.sha }}
+    secrets:
+      api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+
   evaluate-pre:
     needs: [build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -1333,7 +1366,8 @@ reports holds a pull request open for good.
   since an evaluation asks about a commit rather than a profile's build:
   `evaluate-pre` must pass a clean evaluation, pass again when re-run on the
   same commit, and fail (its release would not run) on an `ERROR` and on an
-  evaluation that never finishes; `evaluate-post` must ask for a release
+  evaluation that never finishes; `evaluate-pr` must pass a clean evaluation
+  and fail on an `ERROR`; `evaluate-post` must ask for a release
   wired from release outputs, and skip without asking when nothing was
   published. `evaluate decision check` runs
   `scripts/test-evaluate-decision.sh`. `plan` runs against the
