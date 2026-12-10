@@ -25,20 +25,7 @@ soak_days: 7
 # requires pull requests and required.yml on their default branch, so a
 # repository is added here in the same change that moves it, and infra is
 # applied after. Missing or empty: none are graded or held.
-on_pipeline:
-  - watcher-cog
-  - api-deejaytools
-  - api-kaianolevine-com
-  - deejaytools-com
-  - evaluator-cog
-  - rotator-cog
-  - task-manager-cog
-  - task-refiner-cog
-  - transcription-cog
-  - wiki-curator-cog
-  - website-astro-software
-  - website-astro-wcs
-  - website-astro-wcsmn
+on_pipeline: all
 
 # The uv every stage installs. The fleet's repositories accept a range in
 # their `[tool.uv] required-version`; this is the one release inside it that
