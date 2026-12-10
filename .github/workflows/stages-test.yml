@@ -1226,3 +1226,4 @@ jobs:
             echo "::error::Did not pass: ${failed}."
             exit 1
           fi
+          echo "::notice::Every stage passed (${PROFILE})."
