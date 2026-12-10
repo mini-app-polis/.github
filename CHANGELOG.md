@@ -1,3 +1,10 @@
+## [3.51.1](https://github.com/mini-app-polis/.github/compare/v3.51.0...v3.51.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **test:** note when every stage passed ([35e76dd](https://github.com/mini-app-polis/.github/commit/35e76ddc6faf86f0121fc8800cb14fd151516e74))
+
 # [3.51.0](https://github.com/mini-app-polis/.github/compare/v3.50.0...v3.51.0) (2026-12-10)
 
 
