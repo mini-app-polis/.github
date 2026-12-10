@@ -312,7 +312,7 @@ result to its own.
 | `terraform-dir` | empty | A Python repository's Terraform directory, checked in `lint`; for `terraform-infra`, the directory to check (empty: the repository) |
 | `terraform-version` | `1.16.2` | Match what applies it from the workstation, so fmt agrees |
 | `terraform-roots` | empty | `terraform-infra`: further roots validated in `lint` and applied after `terraform-dir` (see Terraform) |
-| `terraform-prepare-commands` | empty | `terraform-infra`: shell commands run before `init` in `plan` (and in the apply) |
+| `terraform-prepare-commands` | empty | `terraform-infra`: shell commands run before `init` in `lint` and `plan` (and in the apply) |
 | `aws-plan-role-arn`, `aws-region` | empty | `terraform-infra`: the read-only role `plan` assumes. Empty: no AWS credentials |
 | `node-version` | `22` | Node profiles: the Node release line |
 | `unit-script` | `test` | Node profiles: the script `unit` runs |
@@ -779,7 +779,8 @@ run is the same graph, with these differences.
   sensitive values in the clear. A plan that destroys or replaces anything
   fails unless the pull request (on a push, the one the commit came from)
   is labelled `allow-destroy`. `test` needs it, so it gates a merge.
-- **`lint`** runs fmt and validate of `terraform-dir` and of each of
+- **`lint`** runs `terraform-prepare-commands` (validate evaluates the
+  configuration's file functions), then fmt and validate of `terraform-dir` and of each of
   `terraform-roots`, then the repository's `lint-commands` (infra's
   consistency checks against the repositories whose constants it copies).
 - **`evaluate-pre` and `release`** skip: there is no release to gate.

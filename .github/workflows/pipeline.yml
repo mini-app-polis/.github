@@ -142,7 +142,7 @@ on:
         type: string
         default: ""
       terraform-prepare-commands:
-        description: "terraform-infra: shell commands run before init in the plan and the apply, for files the configuration reads that are not committed."
+        description: "terraform-infra: shell commands run before init in lint, the plan and the apply, for files the configuration reads that are not committed."
         type: string
         default: ""
       terraform-apply-followup-commands:
