@@ -104,7 +104,7 @@ on:
         type: string
         default: ""
       terraform-prepare-commands:
-        description: "terraform-infra: shell commands run from the checkout before Terraform's init in the plan and the apply, for files the configuration reads that are not committed (infra's fpcalc layer)."
+        description: "terraform-infra: shell commands run from the checkout before Terraform's init in lint, the plan and the apply, for files the configuration reads that are not committed (infra's fpcalc layer)."
         type: string
         default: ""
       aws-plan-role-arn:
@@ -328,6 +328,14 @@ jobs:
             echo "::notice title=lint::package.json has no lint script."
             echo "- No \`lint\` script in package.json." >> "${notes}"
           fi
+
+      # validate evaluates the configuration's file functions, so the files
+      # it reads that are not committed must be there first, as in the plan.
+      - name: Prepare the configuration
+        if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'terraform' && inputs.terraform-prepare-commands != ''
+        env:
+          COMMANDS: ${{ inputs.terraform-prepare-commands }}
+        run: bash -euo pipefail -c "${COMMANDS}"
 
       - name: Set up Terraform
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'terraform'
