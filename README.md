@@ -261,8 +261,10 @@ its caller that need the `pipeline` job:
 - **Build and deploy targets**: the handler, architecture, function or
   service names the profile deploys, read from the repository's inputs.
 - **Post-deploy work**: a caller job after `pipeline` for a step that
-  belongs after the new code is live (rebuilding generated pages). It runs
-  in the same run, so the one view holds.
+  belongs after the new code is live (rebuilding generated pages, a site's
+  smoke checks, publishing the standards catalog). It runs in the same run,
+  so the one view holds. It lists `pipeline` in its own `needs`, even when
+  it also needs another caller job.
 - **Publishing a Python library**: the `publish` job a `python-library`
   needs after `pipeline`, which runs the `pypi-publish` action (see
   Publishing a Python library). It is the profile's deploy, in the caller
@@ -2349,7 +2351,7 @@ it already carries the same lock on the current `dev`.
 | Workflow | Trigger | Re-locks | Branch |
 |---|---|---|---|
 | `dependency-fix.yml` | once a day (10:23 UTC), or by hand | each package the dependency audit (SEC-003) flags, to the smallest version that clears it | `security-fix/deps` |
-| `commons-update.yml` | a `commons-released` repository_dispatch from a library's release job, or by hand | one fleet library, to the version just released | `commons-update/<package>` |
+| `commons-update.yml` | a `commons-released` repository_dispatch from a library's `publish` job, or by hand | one fleet library, to the version just released | `commons-update/<package>` |
 
 ### dependency-fix in a pnpm repository
 
@@ -2374,11 +2376,10 @@ The pull request carries `package.json` and `pnpm-lock.yaml`.
 ### commons-update
 
 common-python-utils (`miniapppolis-common-utils`) and identity
-(`miniapppolis-identity`) dispatch `commons-released` from their release jobs
-once semantic-release has published a new version in that run — a
-semantic-release tag on the release commit, after a release step that only
-succeeds once `uv publish` has. The payload is the package, the version, the
-releasing repository and its run URL. There is no schedule: Dependabot's
+(`miniapppolis-identity`) dispatch `commons-released` from their `publish`
+jobs: the `pypi-publish` action sends it once PyPI serves the version the
+pipeline released (see Publishing a Python library). The payload is the
+package, the version, the releasing repository and its run URL. There is no schedule: Dependabot's
 daily check for these two packages is what this replaces.
 
 For that package and version it:
@@ -2414,7 +2415,7 @@ What it will not do, by design:
 
 By hand, from the Actions tab: pick the package, and optionally a version
 and one repository. This is also how a release whose dispatch failed is
-finished — the library's release job says so, with the version, when it
+finished — the library's `publish` job says so, with the version, when it
 cannot send the dispatch.
 
 ### What both need
@@ -2424,7 +2425,7 @@ cannot send the dispatch.
   pushed as the App because a push made with `GITHUB_TOKEN` starts no
   workflows, so the pull request would never get the CI automerge waits on.
 - For `commons-update`, the App also installed on **this** repository with
-  Contents: write: the libraries' release jobs mint a token for `.github`
+  Contents: write: the libraries' `publish` jobs mint a token for `.github`
   to send the dispatch, and `repository_dispatch` requires Contents: write.
 - The org secrets `PROMOTE_APP_CLIENT_ID` and `PROMOTE_APP_PRIVATE_KEY`,
   written by Doppler's GitHub sync and visible to every repository.
