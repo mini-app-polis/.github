@@ -1,3 +1,11 @@
+# [3.50.0](https://github.com/mini-app-polis/.github/compare/v3.49.0...v3.50.0) (2026-12-10)
+
+
+### Features
+
+* **commons-update:** roll a library release out from the library's own release run, and detect the language in a shared workflow ([e42477c](https://github.com/mini-app-polis/.github/commit/e42477c7e7443599ef154c145c8033d870cfa51b))
+* **pipeline:** this repository calls its own pipeline, whose shared-workflows profile runs the self-test before the release ([82cee39](https://github.com/mini-app-polis/.github/commit/82cee390001becde25be9560f4bdbf0643a1bd22))
+
 # [3.49.0](https://github.com/mini-app-polis/.github/compare/v3.48.2...v3.49.0) (2026-12-10)
 
 
