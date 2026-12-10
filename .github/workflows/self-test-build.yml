@@ -63,7 +63,7 @@ permissions:
 
 jobs:
   first:
-    uses: ./.github/workflows/stages-build.yml
+    uses: $/.github/workflows/stages-build.yml
     permissions:
       contents: read
     with:
@@ -76,7 +76,7 @@ jobs:
 
   again:
     needs: first
-    uses: ./.github/workflows/stages-build.yml
+    uses: $/.github/workflows/stages-build.yml
     permissions:
       contents: read
     with:
@@ -138,7 +138,7 @@ jobs:
       - name: Take the artifact by digest
         id: artifact
         if: steps.check.outputs.consume == 'true'
-        uses: ./.github/actions/fetch-artifact
+        uses: $/.github/actions/fetch-artifact
         with:
           name: ${{ needs.first.outputs.artifact-name }}
           digest: ${{ needs.first.outputs.artifact-digest }}
@@ -204,7 +204,7 @@ jobs:
 
   deploy-development:
     needs: [first, versions]
-    uses: ./.github/workflows/stages-deploy.yml
+    uses: $/.github/workflows/stages-deploy.yml
     permissions:
       contents: read
       id-token: write
@@ -222,7 +222,7 @@ jobs:
 
   deploy-development-again:
     needs: [first, versions, deploy-development]
-    uses: ./.github/workflows/stages-deploy.yml
+    uses: $/.github/workflows/stages-deploy.yml
     permissions:
       contents: read
       id-token: write
@@ -240,7 +240,7 @@ jobs:
 
   deploy-production:
     needs: [first, versions]
-    uses: ./.github/workflows/stages-deploy.yml
+    uses: $/.github/workflows/stages-deploy.yml
     permissions:
       contents: read
       id-token: write
@@ -258,7 +258,7 @@ jobs:
 
   deploy-production-again:
     needs: [first, versions, deploy-production]
-    uses: ./.github/workflows/stages-deploy.yml
+    uses: $/.github/workflows/stages-deploy.yml
     permissions:
       contents: read
       id-token: write
@@ -328,7 +328,7 @@ jobs:
 
   verify-development:
     needs: [versions, deploy-development-again]
-    uses: ./.github/workflows/stages-verify.yml
+    uses: $/.github/workflows/stages-verify.yml
     permissions:
       contents: read
       statuses: write
@@ -345,7 +345,7 @@ jobs:
 
   verify-production:
     needs: [versions, deploy-production-again]
-    uses: ./.github/workflows/stages-verify.yml
+    uses: $/.github/workflows/stages-verify.yml
     permissions:
       contents: read
       statuses: write
@@ -362,7 +362,7 @@ jobs:
 
   verify-production-again:
     needs: [versions, verify-production]
-    uses: ./.github/workflows/stages-verify.yml
+    uses: $/.github/workflows/stages-verify.yml
     permissions:
       contents: read
       statuses: write
@@ -385,7 +385,7 @@ jobs:
   # leaves is the newest.
   verify-mismatch:
     needs: [versions, verify-production-again]
-    uses: ./.github/workflows/stages-verify.yml
+    uses: $/.github/workflows/stages-verify.yml
     permissions:
       contents: read
       statuses: write

@@ -283,7 +283,7 @@ into the tooling each stage runs, and fails on a profile it does not know.
 
 | Stage | Python profiles | Node profiles | `terraform-infra` | `shared-workflows` |
 |---|---|---|---|---|
-| `lint` | the `python-checks` action's lint checks: `uv lock --check`, `uv sync --locked`, `ruff check`, `ruff format --check`, the type check, Terraform fmt and validate of `terraform-dir` when set, and `facts check` when there is a `facts.yaml` | install from the lockfile (npm or pnpm), then the `typecheck` and `lint` scripts, each where `package.json` has it | `terraform fmt -check`, `init -backend=false` and `validate` | skipped: its lint is workflow static analysis, which the repository's own self-test runs |
+| `lint` | the `python-checks` action's lint checks: `uv lock --check`, `uv sync --locked`, `ruff check`, `ruff format --check`, the type check, Terraform fmt and validate of `terraform-dir` when set, and `facts check` when there is a `facts.yaml` | install from the lockfile (npm or pnpm), then the `typecheck` and `lint` scripts, each where `package.json` has it | `terraform fmt -check`, `init -backend=false` and `validate` | skipped: its lint is workflow static analysis, which the pipeline's `self-test` job runs |
 | `unit` | pytest, leaving out the `integration-tests` directory | the `unit-script` script; skipped when `package.json` has none | skipped | skipped |
 | `integration` | pytest on the `integration-tests` directory, with the Postgres service container when one is named, then `integration-commands` when set; skipped when the directory does not exist | the `integration-script` script; skipped when `package.json` has none | skipped | skipped |
 | `contract` | the named contract suite against the development API; skipped when none is named | the same | the same | the same |
@@ -1194,7 +1194,8 @@ blocks the release. Callers pin a tag cut from `main`, so nothing on `dev`
 reaches them before it is released.
 
 - **Protection.** `main` takes a change only by pull request, with this
-  repository's security checks and the self-test's `test / gate` passing:
+  repository's security checks and the self-test's gate passing
+  (`pipeline / stages / security / …` and `pipeline / self-test / gate`):
   the `main` ruleset, declared in infra. No review is required, since the organisation has one member who
   cannot approve their own pull request. `CODEOWNERS` names the owner of
   the workflow and action paths and `pipeline.yaml`. The release pushes
@@ -1270,9 +1271,12 @@ same change that moves its deploys onto the pipeline: the canaries in
 
 ### Testing the pipeline
 
-`ci.yml`'s `test` job calls `self-test.yml`, on every pull request and every
-push to `main`. `release` needs `test`, so anything that fails there blocks
-the release. Nothing in it is path-filtered: a required check that never
+`ci.yml` calls this repository's own `pipeline.yml` with the
+`shared-workflows` profile, whose `self-test` job calls `self-test.yml` on
+every pull request and every push. `release` needs `self-test`, so anything
+that fails there blocks the release. Every other profile skips the job; it
+and the workflows it calls name each other with `$/`, since a fleet
+caller's run resolves them too, and there `./` would name the caller. Nothing in it is path-filtered: a required check that never
 reports holds a pull request open for good.
 
 - **Static analysis.** `workflow-checks.yml` runs actionlint (with a pinned
@@ -1706,7 +1710,7 @@ the second is the directory inside it.
 | `sbom` | `true` | Generate and retain a CycloneDX SBOM |
 | `gitleaks-version` | `8.28.0` | Pinned gitleaks release |
 | `syft-version` | `1.29.1` | Pinned syft release |
-| `self-test` | `false` | Also prove the GitHub advisory pass against known advisories. This repo's own CI turns it on; consumers leave it off |
+| `self-test` | `false` | Also prove the GitHub advisory pass against known advisories. The pipeline's security stage turns it on for this repository (the `shared-workflows` profile); consumers leave it off |
 | `working-directory` | `.` | The directory, within the checkout, holding the repository to check. For this repo's fixtures; consumers leave it. The secret scan reads the whole checkout's history whatever it says |
 
 ### Advisory sources
