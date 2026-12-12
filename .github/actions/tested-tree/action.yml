@@ -1,0 +1,78 @@
+# Testing a tree once (README, "Testing a tree once"): the dev push run
+# records the tree its stages tested (mode: mark), and the push to main a
+# promote makes finds that record on the merge's dev parent (mode: find), so
+# the stages are not run twice on what dev already tested. The work is
+# tested-tree.sh beside this file, which scripts/test-tested-tree.sh proves
+# case by case.
+#
+# The record is a commit status, `pipeline / tested`, so it needs only the
+# statuses permission every caller already grants the pipeline.
+#
+# Usage, on a push to dev after the stages:
+#
+#   - uses: $/.github/actions/tested-tree
+#     with:
+#       mode: mark
+#       state: ${{ needs.stages.result }}
+#
+# and on a push to main, after a checkout with fetch-depth 2:
+#
+#   - uses: $/.github/actions/tested-tree
+#     id: find
+#     with:
+#       mode: find
+#   # then steps.find.outputs.reuse is "true" or "false"
+
+name: tested-tree
+description: Record the tree a dev run tested, or find that record for a push to main.
+
+inputs:
+  mode:
+    description: "mark (record this commit's tree as tested) or find (whether HEAD's tree was tested on dev)."
+    required: true
+  state:
+    description: "mark: success or failure, the stages' result."
+    default: ""
+  token:
+    description: "A token that may read and write commit statuses."
+    default: ${{ github.token }}
+
+outputs:
+  reuse:
+    description: "find: \"true\" when the stages may be skipped, \"false\" otherwise."
+    value: ${{ steps.run.outputs.reuse }}
+  reason:
+    description: "Why."
+    value: ${{ steps.run.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Testing a tree once
+      id: run
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        STATE: ${{ inputs.state }}
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        case "${MODE}" in
+          mark) "${GITHUB_ACTION_PATH}/tested-tree.sh" mark ;;
+          find)
+            # Never fails the run: anything it cannot settle runs the stages.
+            out="$("${GITHUB_ACTION_PATH}/tested-tree.sh" find 2>&1)" || out="reuse=false
+        reason=the check did not finish: $(tail -n 1 <<< "${out}")"
+            grep -E '^(reuse|reason|sha)=' <<< "${out}" >> "$GITHUB_OUTPUT"
+            reason="$(sed -n 's/^reason=//p' <<< "${out}")"
+            if grep -qx 'reuse=true' <<< "${out}"; then
+              echo "::notice title=stages taken from dev::${reason}"
+              printf '### Stages taken from dev\n\n%s\n' "${reason}" >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf '### Stages run on main\n\n%s\n' "${reason}" >> "$GITHUB_STEP_SUMMARY"
+            fi ;;
+          *) echo "::error::mode must be mark or find, not '${MODE}'."; exit 1 ;;
+        esac

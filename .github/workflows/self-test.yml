@@ -205,6 +205,21 @@ jobs:
       - name: Every guard and skip case decides as it should
         run: bash scripts/test-deploy-decision.sh
 
+  # Testing a tree once, case by case: a push to main takes its stages from
+  # dev only for a promote of a tree dev's run passed under this pipeline.
+  tested-tree:
+    name: tested tree check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every promote, release-file and record case decides as it should
+        run: bash scripts/test-tested-tree.sh
+
   # The verify stage's decisions and probes, case by case: what counts as the
   # release, the backoff, a poll that verifies on a match and times out on
   # anything else, and each probe against a local stand-in for its target.

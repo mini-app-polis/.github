@@ -57,6 +57,8 @@ paths:
       # pipeline calls, so a caller pinned to a tag runs every stage from
       # that tag.
       - 'reusable workflow call "\$/\.github/workflows/(stages-(test|build|evaluate|deploy|verify)|release|self-test)\.yml" at "uses" is not following the format'
+      # And for the tested-tree action, which tested and mark-tested run.
+      - 'specifying action "\$/\.github/actions/tested-tree" in invalid format because ref is missing'
   .github/workflows/self-test.yml:
     ignore:
       # The same `$/` form as pipeline.yml, which calls this file: a fleet
