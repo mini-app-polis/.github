@@ -931,6 +931,7 @@ jobs:
         id: plan
         env:
           SHARDED: ${{ needs.profile.outputs.shards != '[]' }}
+          SHARDS_COUNT: ${{ inputs.integration-shards }}
           FAMILY: ${{ needs.profile.outputs.family }}
           PROFILE: ${{ inputs.profile }}
           INTEGRATION_TESTS: ${{ inputs.integration-tests }}
