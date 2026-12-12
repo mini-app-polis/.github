@@ -88,6 +88,10 @@ jobs:
           # the extra checks in a job of their own beside them.
           - profile: api-service
             sharded: " sharded"
+            # The same fixture, named with a trailing slash: the stages'
+            # concurrency groups are keyed by profile and working directory,
+            # so without it this entry and the one above cancel each other.
+            working-directory: fixtures/api-service/
             postgres-image: "pgvector/pgvector:pg16"
             contract-suite: ""
             contract-commands: ""
@@ -132,7 +136,7 @@ jobs:
       pull-requests: read
     with:
       profile: ${{ matrix.profile }}
-      working-directory: fixtures/${{ matrix.profile }}
+      working-directory: ${{ matrix.working-directory || format('fixtures/{0}', matrix.profile) }}
       postgres-image: ${{ matrix.postgres-image }}
       contract-suite: ${{ matrix.contract-suite }}
       contract-commands: ${{ matrix.contract-commands }}
