@@ -69,7 +69,7 @@ jobs:
   # SBOM: it would be the fixture's, which nobody needs, and every call would
   # upload it under the same artifact name.
   stages:
-    name: stages (${{ matrix.profile }})
+    name: stages (${{ matrix.profile }}${{ matrix.sharded || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +83,18 @@ jobs:
             contract-commands: ""
             system-packages: ffmpeg
             integration-commands: ffprobe -hide_banner -version | head -n 1
+          # The same fixture with its integration stage in two shards: one
+          # test file each (tests/ holds two), their coverage combined, and
+          # the extra checks in a job of their own beside them.
+          - profile: api-service
+            sharded: " sharded"
+            postgres-image: "pgvector/pgvector:pg16"
+            contract-suite: ""
+            contract-commands: ""
+            system-packages: ffmpeg
+            integration-commands: ffprobe -hide_banner -version | head -n 1
+            integration-pytest-args: "tests --cov=src --cov-report=term-missing"
+            integration-shards: 2
           - { profile: railway-cron, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: python-library, postgres-image: "", contract-suite: "", contract-commands: "" }
           - { profile: astro-site, postgres-image: "", contract-suite: "", contract-commands: "" }
@@ -129,6 +141,8 @@ jobs:
       unit-commands: ${{ matrix.unit-commands || '' }}
       integration-commands: ${{ matrix.integration-commands || '' }}
       system-packages: ${{ matrix.system-packages || '' }}
+      integration-pytest-args: ${{ matrix.integration-pytest-args || '' }}
+      integration-shards: ${{ matrix.integration-shards || 0 }}
       postgres-database: fixture_test
       sbom: false
 
@@ -219,6 +233,21 @@ jobs:
           persist-credentials: false
       - name: Every promote, release-file and record case decides as it should
         run: bash scripts/test-tested-tree.sh
+
+  # The integration stage's split by test file, case by case: every file
+  # in exactly one shard, and the check that catches one that is not.
+  integration-shard:
+    name: integration shard check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every split, check and floor case decides as it should
+        run: bash scripts/test-integration-shard.sh
 
   # The verify stage's decisions and probes, case by case: what counts as the
   # release, the backoff, a poll that verifies on a match and times out on

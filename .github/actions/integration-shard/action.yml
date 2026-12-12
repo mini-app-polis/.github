@@ -1,0 +1,76 @@
+# Integration sharding (README, "Sharding the integration stage"): which
+# test files a shard runs (mode: split), and, once every shard has run,
+# whether every test file ran in exactly one of them (mode: check). The work
+# is shard.py beside this file, which scripts/test-integration-shard.sh
+# proves case by case. Run from the repository's directory.
+#
+#   - uses: $/.github/actions/integration-shard
+#     id: shard
+#     with:
+#       mode: split
+#       index: ${{ matrix.shard }}
+#       count: ${{ inputs.integration-shards }}
+#       pytest-args: "tests/integration --cov=src"
+#   # then steps.shard.outputs.pytest-args, and the list at steps.shard.outputs.list
+
+name: integration-shard
+description: Split the integration tests into shards by file, or check that every file ran once.
+
+inputs:
+  mode:
+    description: "split (this shard's pytest arguments) or check (every test file in exactly one shard's list); either also gives the floor (fail-under)."
+    required: true
+  index:
+    description: "split: this shard, from 0."
+    default: "0"
+  count:
+    description: "The number of shards."
+    required: true
+  pytest-args:
+    description: "The integration stage's pytest arguments: the tests' paths and the options."
+    required: true
+  lists:
+    description: "check: the directory holding every shard's shard-<i>.txt."
+    default: ""
+  working-directory:
+    description: "The repository's directory within the checkout."
+    default: "."
+
+outputs:
+  pytest-args:
+    description: "split: this shard's pytest arguments; empty when the shard has no test file."
+    value: ${{ steps.run.outputs.pytest-args }}
+  list:
+    description: "split: the file listing this shard's test files."
+    value: ${{ steps.run.outputs.list }}
+  fail-under:
+    description: "The coverage floor --cov-fail-under sets in the arguments, or empty for the repository's own configuration."
+    value: ${{ steps.run.outputs.fail-under }}
+
+runs:
+  using: composite
+  steps:
+    - name: Integration shards
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MODE: ${{ inputs.mode }}
+        INDEX: ${{ inputs.index }}
+        COUNT: ${{ inputs.count }}
+        PYTEST_ARGS: ${{ inputs.pytest-args }}
+        LISTS: ${{ inputs.lists }}
+      run: |
+        set -euo pipefail
+        tool="${GITHUB_ACTION_PATH}/shard.py"
+        echo "fail-under=$(python3 "${tool}" fail-under)" >> "$GITHUB_OUTPUT"
+        case "${MODE}" in
+          split)
+            list="${RUNNER_TEMP}/integration-shard/shard-${INDEX}.txt"
+            mkdir -p "$(dirname "${list}")"
+            args="$(SHARD_LIST="${list}" python3 "${tool}" split "${INDEX}" "${COUNT}")"
+            { echo "pytest-args=${args}"; echo "list=${list}"; } >> "$GITHUB_OUTPUT"
+            printf 'Shard %s of %s: %s test files\n' "$((INDEX + 1))" "${COUNT}" "$(wc -l < "${list}")" ;;
+          check) python3 "${tool}" check "${COUNT}" "${LISTS}" ;;
+          *) echo "::error::mode must be split or check, not '${MODE}'."; exit 1 ;;
+        esac

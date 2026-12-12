@@ -125,6 +125,10 @@ on:
         description: "Python profiles: appended to the integration stage's pytest."
         type: string
         default: ""
+      integration-shards:
+        description: "Python profiles: run the integration stage's pytest as this many parallel jobs, each with its own Postgres, and hold their combined coverage to the floor once. 0 or 1: one job."
+        type: number
+        default: 0
       system-packages:
         description: "Python profiles: Ubuntu packages the unit and integration stages install with apt before pytest, space-separated, for a program the tests run (ffmpeg). A deployed image installs its own."
         type: string
@@ -427,6 +431,7 @@ jobs:
       unit-pytest-args: ${{ inputs.unit-pytest-args }}
       integration-tests: ${{ inputs.integration-tests }}
       integration-pytest-args: ${{ inputs.integration-pytest-args }}
+      integration-shards: ${{ inputs.integration-shards }}
       system-packages: ${{ inputs.system-packages }}
       integration-commands: ${{ inputs.integration-commands }}
       lint-commands: ${{ inputs.lint-commands }}
