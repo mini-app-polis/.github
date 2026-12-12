@@ -1,3 +1,19 @@
+# [3.52.0](https://github.com/mini-app-polis/.github/compare/v3.51.2...v3.52.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **pipeline:** pass the shard count to the integration stage's plan step ([2c271fb](https://github.com/mini-app-polis/.github/commit/2c271fbe7c827c1f017e63d950fea5a8210adfe0))
+* **self-test:** keep the sharded api-service entry out of the plain entry's concurrency groups ([f81eab0](https://github.com/mini-app-polis/.github/commit/f81eab056b6f95dff788d9bf0cefad97d445b56d))
+
+
+### Features
+
+* **pipeline:** leave the promote pull request's stages to the dev push run on the same commit ([4ecb2f9](https://github.com/mini-app-polis/.github/commit/4ecb2f91b0cbda464db31aee723f68dfb35f3c52))
+* **pipeline:** let a repository shard its integration stage across parallel jobs ([d0f133a](https://github.com/mini-app-polis/.github/commit/d0f133af14383f29b4adb04cee020ecf8dab054b))
+* **pipeline:** skip the test stages on main when dev already tested the tree ([43268e5](https://github.com/mini-app-polis/.github/commit/43268e5cf3eb0804c46c437779c8bbeb5e22aaaf))
+* **pipeline:** start build and evaluate-pre beside the test stages ([d7c52c8](https://github.com/mini-app-polis/.github/commit/d7c52c81d903ff7b82de534929bbcd9105de1682))
+
 ## [3.51.2](https://github.com/mini-app-polis/.github/compare/v3.51.1...v3.51.2) (2026-12-10)
 
 
