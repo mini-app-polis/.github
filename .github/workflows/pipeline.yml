@@ -26,9 +26,12 @@
 # What runs where:
 #
 #   every event but     stages (lint, unit, integration, contract, security
-#   the promote pull    and the `test` gate), then build
-#   request
-#   push to main        evaluate-pre, release, and when release published:
+#   the promote pull    and the `test` gate), and build beside them: build
+#   request             only packages the commit, and nothing after it
+#                       ships an artifact unless every stage passed
+#   push to main        evaluate-pre (beside the stages and build), then
+#                       once both and every stage have passed: release, and
+#                       when release published:
 #                       deploy to production, verify, evaluate-post
 #                       (a python-library's own publish job then puts the
 #                       release on PyPI: README, "Publishing a Python library")
@@ -450,13 +453,17 @@ jobs:
       TERRAFORM_PLAN_APP_CLIENT_ID: ${{ secrets.TERRAFORM_PLAN_APP_CLIENT_ID }}
       TERRAFORM_PLAN_APP_PRIVATE_KEY: ${{ secrets.TERRAFORM_PLAN_APP_PRIVATE_KEY }}
 
-  # On a stages run that passed, or on main when dev's run already passed
-  # them on this tree.
+  # Beside the stages, not after them: it only packages the commit and reads
+  # nothing the stages make. What it builds is shipped only once every stage
+  # has passed (or dev's run passed them on this tree): release and deploy
+  # check that themselves. An artifact from a commit whose stages failed is
+  # never taken by anything, and expires with the run. Not on the promote
+  # pull request, whose run has no stages.
   build:
-    needs: [tested, stages]
     if: >-
-      !cancelled() &&
-      (needs.stages.result == 'success' || needs.tested.outputs.reuse == 'true')
+      !(github.event_name == 'pull_request' &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+        github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra')
     permissions:
       contents: read
     uses: $/.github/workflows/stages-build.yml
@@ -545,9 +552,10 @@ jobs:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 
   # terraform-infra cuts no release, so nothing waits on a pre-release
-  # evaluation: it is evaluated once main is applied.
+  # evaluation: it is evaluated once main is applied. It reads the code, not
+  # the build, so it runs beside the stages and build; the release waits on
+  # its verdict.
   evaluate-pre:
-    needs: build
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra'
     permissions: {}
     uses: $/.github/workflows/stages-evaluate.yml
@@ -559,11 +567,13 @@ jobs:
 
   # self-test is skipped for every profile but shared-workflows, so the
   # release accepts it skipped, and needs build and evaluate-pre to pass as
-  # before.
+  # before. Build no longer waits on the stages, so the release does: every
+  # stage passed in this run, or dev's run passed them on this tree.
   release:
-    needs: [build, evaluate-pre, self-test]
+    needs: [tested, stages, build, evaluate-pre, self-test]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra' &&
+      (needs.stages.result == 'success' || needs.tested.outputs.reuse == 'true') &&
       needs.build.result == 'success' && needs.evaluate-pre.result == 'success' &&
       (needs.self-test.result == 'success' || needs.self-test.result == 'skipped')
     permissions:
@@ -582,11 +592,13 @@ jobs:
 
   # Development on a push to dev, with the build's version; production on
   # main when release published, with the release's. terraform-infra, which
-  # cuts no release, applies on every push to main.
+  # cuts no release, applies on every push to main. Never from a commit whose
+  # stages did not pass: build runs beside them, so that is checked here.
   deploy:
-    needs: [build, release]
+    needs: [tested, stages, build, release]
     if: >-
       always() && needs.build.result == 'success' &&
+      (needs.stages.result == 'success' || needs.tested.outputs.reuse == 'true') &&
       ((github.ref == 'refs/heads/dev' && github.event_name == 'push') ||
        (github.ref == 'refs/heads/main' && needs.release.outputs.published == 'true') ||
        (github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile == 'terraform-infra'))
