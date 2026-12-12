@@ -25,17 +25,29 @@
 #
 # What runs where:
 #
-#   every event         stages (lint, unit, integration, contract, security
-#                       and the `test` gate), then build
-#   push to main        evaluate-pre, release, and when release published:
+#   every event but     stages (lint, unit, integration, contract, security
+#   the promote pull    and the `test` gate), and build beside them: build
+#   request             only packages the commit, and nothing after it
+#                       ships an artifact unless every stage passed
+#   push to main        evaluate-pre (beside the stages and build), then
+#                       once both and every stage have passed: release, and
+#                       when release published:
 #                       deploy to production, verify, evaluate-post
 #                       (a python-library's own publish job then puts the
 #                       release on PyPI: README, "Publishing a Python library")
-#   push to dev         deploy to development, verify
-#   pull request        nothing after build, except on the promote pull
-#                       request (base main, head dev): evaluate-pr, on its
-#                       head commit, which fails the pull request's check
-#                       on what would stop the release
+#   push to dev         deploy to development, verify; the tree the stages
+#                       tested is recorded on the commit (mark-tested)
+#   push to main        from a promote: no stages when the dev run on the
+#   (promote)           merge's dev parent passed them on this tree under
+#                       this pipeline (tested); build and the rest as ever
+#   pull request        nothing after build
+#   promote pull        (base main, head dev, from this repository) only
+#   request             evaluate-pr, on its head commit, which fails the
+#                       pull request's check on what would stop the release.
+#                       No stages and no build: its head commit is dev's
+#                       tip, whose push run ran them on the same commit and
+#                       shows in the pull request's checks beside this run
+#                       (terraform-infra keeps its stages, for the plan)
 #
 #   shared-workflows    this repository: self-test (workflow static
 #                       analysis and the stages against a fixture per
@@ -113,6 +125,10 @@ on:
         description: "Python profiles: appended to the integration stage's pytest."
         type: string
         default: ""
+      integration-shards:
+        description: "Python profiles: run the integration stage's pytest as this many parallel jobs, each with its own Postgres, and hold their combined coverage to the floor once. 0 or 1: one job."
+        type: number
+        default: 0
       system-packages:
         description: "Python profiles: Ubuntu packages the unit and integration stages install with apt before pytest, space-separated, for a program the tests run (ffmpeg). A deployed image installs its own."
         type: string
@@ -354,9 +370,54 @@ permissions:
   contents: read
 
 jobs:
+  # A push to main that a promote made: whether dev already tested this tree
+  # (README, "Testing a tree once"). main differs from dev only by its
+  # release commits, so the merge's dev parent holds the tree that was
+  # tested, and its push run recorded that, with the pipeline that tested
+  # it, as the commit status `pipeline / tested` (mark-tested below). When
+  # the record is there, passed, under this same pipeline, and the merge
+  # differs from that commit only in the files the release writes, the
+  # stages are skipped and build, evaluate-pre, release and deploy run as
+  # ever, from main. Anything it cannot settle runs the stages.
+  # terraform-infra keeps its stages: its plan is read before the apply.
+  tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.profile != 'terraform-infra'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      reuse: ${{ steps.find.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # HEAD and its parents: the merge's dev parent is compared with it.
+          fetch-depth: 2
+      - name: Find the dev run that tested this tree
+        id: find
+        uses: $/.github/actions/tested-tree
+        with:
+          mode: find
+
   # lint, unit, integration, contract and security, and `test`, the gate
   # over them: in the run, `pipeline / stages / test`.
+  #
+  # Not on the promote pull request (base main, head dev, from this
+  # repository): its head commit is dev's tip, and the push to dev ran the
+  # same stages on that commit. That run's checks are on the pull request's
+  # head commit too, so they show in the pull request's checks and nothing
+  # is tested twice. The ruleset on main requires required.yml, not this
+  # run. terraform-infra keeps them: its plan is a test stage and is read on
+  # the pull request.
   stages:
+    needs: tested
+    if: >-
+      !cancelled() && needs.tested.outputs.reuse != 'true' &&
+      !(github.event_name == 'pull_request' &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+        github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra')
     permissions:
       contents: read
       id-token: write # terraform-infra: the plan's read-only role
@@ -370,6 +431,7 @@ jobs:
       unit-pytest-args: ${{ inputs.unit-pytest-args }}
       integration-tests: ${{ inputs.integration-tests }}
       integration-pytest-args: ${{ inputs.integration-pytest-args }}
+      integration-shards: ${{ inputs.integration-shards }}
       system-packages: ${{ inputs.system-packages }}
       integration-commands: ${{ inputs.integration-commands }}
       lint-commands: ${{ inputs.lint-commands }}
@@ -396,8 +458,17 @@ jobs:
       TERRAFORM_PLAN_APP_CLIENT_ID: ${{ secrets.TERRAFORM_PLAN_APP_CLIENT_ID }}
       TERRAFORM_PLAN_APP_PRIVATE_KEY: ${{ secrets.TERRAFORM_PLAN_APP_PRIVATE_KEY }}
 
+  # Beside the stages, not after them: it only packages the commit and reads
+  # nothing the stages make. What it builds is shipped only once every stage
+  # has passed (or dev's run passed them on this tree): release and deploy
+  # check that themselves. An artifact from a commit whose stages failed is
+  # never taken by anything, and expires with the run. Not on the promote
+  # pull request, whose run has no stages.
   build:
-    needs: stages
+    if: >-
+      !(github.event_name == 'pull_request' &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+        github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra')
     permissions:
       contents: read
     uses: $/.github/workflows/stages-build.yml
@@ -421,14 +492,41 @@ jobs:
       lambda-trigger: ${{ inputs.lambda-trigger }}
       lambda-strip: ${{ inputs.lambda-strip }}
 
+  # The record `tested` reads: on a push to dev, the tree the stages ran on,
+  # the pipeline they ran under, and whether they passed, as the commit
+  # status `pipeline / tested` on the commit. A run whose stages were
+  # cancelled (a newer push superseded it) records nothing. The status also
+  # shows in the promote pull request's checks, on its head commit.
+  mark-tested:
+    needs: stages
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && inputs.profile != 'terraform-infra' &&
+      (needs.stages.result == 'success' || needs.stages.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Record the tree the stages tested
+        uses: $/.github/actions/tested-tree
+        with:
+          mode: mark
+          state: ${{ needs.stages.result }}
+
   # shared-workflows (mini-app-polis/.github itself): its lint and tests are
   # workflow static analysis and the pipeline's stages run against one
   # fixture per profile (self-test.yml), and the release waits for them.
   # Every other profile skips it. It is called with `$/`, like the stages,
   # and asks for no more than they do, so it changes nothing for a caller
-  # of another profile.
+  # of another profile. Like the stages, it is left to the push run on the
+  # promote pull request.
   self-test:
-    if: inputs.profile == 'shared-workflows'
+    if: >-
+      inputs.profile == 'shared-workflows' &&
+      !(github.event_name == 'pull_request' &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+        github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
       id-token: write
@@ -442,9 +540,10 @@ jobs:
   # commit while it is open, so what would stop the release after the merge
   # shows on the pull request first. It gates nothing; evaluate-pre still
   # gates the release. Pull requests into dev skip it, and so does
-  # terraform-infra, which has no pre-release evaluation to foretell.
+  # terraform-infra, which has no pre-release evaluation to foretell. It
+  # reads the code, not the build, and the promote pull request's run has no
+  # stages or build of its own, so it waits on nothing.
   evaluate-pr:
-    needs: build
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
@@ -458,9 +557,10 @@ jobs:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 
   # terraform-infra cuts no release, so nothing waits on a pre-release
-  # evaluation: it is evaluated once main is applied.
+  # evaluation: it is evaluated once main is applied. It reads the code, not
+  # the build, so it runs beside the stages and build; the release waits on
+  # its verdict.
   evaluate-pre:
-    needs: build
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra'
     permissions: {}
     uses: $/.github/workflows/stages-evaluate.yml
@@ -472,11 +572,13 @@ jobs:
 
   # self-test is skipped for every profile but shared-workflows, so the
   # release accepts it skipped, and needs build and evaluate-pre to pass as
-  # before.
+  # before. Build no longer waits on the stages, so the release does: every
+  # stage passed in this run, or dev's run passed them on this tree.
   release:
-    needs: [build, evaluate-pre, self-test]
+    needs: [tested, stages, build, evaluate-pre, self-test]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile != 'terraform-infra' &&
+      (needs.stages.result == 'success' || needs.tested.outputs.reuse == 'true') &&
       needs.build.result == 'success' && needs.evaluate-pre.result == 'success' &&
       (needs.self-test.result == 'success' || needs.self-test.result == 'skipped')
     permissions:
@@ -495,11 +597,13 @@ jobs:
 
   # Development on a push to dev, with the build's version; production on
   # main when release published, with the release's. terraform-infra, which
-  # cuts no release, applies on every push to main.
+  # cuts no release, applies on every push to main. Never from a commit whose
+  # stages did not pass: build runs beside them, so that is checked here.
   deploy:
-    needs: [build, release]
+    needs: [tested, stages, build, release]
     if: >-
       always() && needs.build.result == 'success' &&
+      (needs.stages.result == 'success' || needs.tested.outputs.reuse == 'true') &&
       ((github.ref == 'refs/heads/dev' && github.event_name == 'push') ||
        (github.ref == 'refs/heads/main' && needs.release.outputs.published == 'true') ||
        (github.ref == 'refs/heads/main' && github.event_name == 'push' && inputs.profile == 'terraform-infra'))

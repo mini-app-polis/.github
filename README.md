@@ -139,18 +139,20 @@ separate workflows.
 
 | Stage | Job | Runs on | Needs | Gates |
 |---|---|---|---|---|
-| Lint and type check | `lint` | every event | — | `build` |
-| Unit tests | `unit` | every event | — | `build` |
-| Integration tests | `integration` | every event | — | `build` |
-| Contract tests | `contract` | every event | — | `build` |
-| Terraform plan | `plan` | every event | — | `build` |
-| Security | `security` | every event | — | `build` |
-| Test gate | `test` | every event | `lint`, `unit`, `integration`, `contract`, `plan`, `security` | `build` |
-| Build | `build` | every event | `test` | everything after it |
-| Pull-request evaluation | `evaluate-pr` | the promote pull request (base `main`, head `dev`), except `terraform-infra` | `build` | — (its own check on the pull request) |
-| Pre-release evaluation | `evaluate-pre` | push to `main` | `build` | `release` |
-| Release | `release` | push to `main` | `build`, `evaluate-pre` | `deploy` on `main` |
-| Deploy | `deploy` | push to `dev` (development), push to `main` when `release` published (production) | `build`, and `release` on `main` | `verify` |
+| Tested on dev | `tested` | push to `main`, except `terraform-infra` | — | the stages (see Testing a tree once) |
+| Lint and type check | `lint` | every event but the promote pull request | — | `release`, `deploy` |
+| Unit tests | `unit` | the same | — | `release`, `deploy` |
+| Integration tests | `integration` | the same | the integration shards, when sharded (see Sharding the integration stage) | `release`, `deploy` |
+| Contract tests | `contract` | the same | — | `release`, `deploy` |
+| Terraform plan | `plan` | the same | — | `release`, `deploy` |
+| Security | `security` | the same | — | `release`, `deploy` |
+| Test gate | `test` | the same | `lint`, `unit`, `integration`, `contract`, `plan`, `security` | `release`, `deploy` |
+| Record of the tested tree | `mark-tested` | push to `dev`, except `terraform-infra` | the stages | — (the commit status `pipeline / tested`) |
+| Build | `build` | every event but the promote pull request | — (beside the stages) | everything after it |
+| Pull-request evaluation | `evaluate-pr` | the promote pull request (base `main`, head `dev`), except `terraform-infra` | — | — (its own check on the pull request) |
+| Pre-release evaluation | `evaluate-pre` | push to `main` | — (beside the stages and build) | `release` |
+| Release | `release` | push to `main` | the stages (or `tested`), `build`, `evaluate-pre` | `deploy` on `main` |
+| Deploy | `deploy` | push to `dev` (development), push to `main` when `release` published (production) | the stages (or `tested`), `build`, and `release` on `main` | `verify` |
 | Post-deploy verify | `verify` | wherever `deploy` ran | `deploy` | `evaluate-post` |
 | Post-release evaluation | `evaluate-post` | push to `main` when `release` published | `verify`, `release` | — |
 
@@ -162,14 +164,53 @@ required status check is the `test` job, a gate over `lint`, `unit`,
 stages are added. Those six jobs are one reusable workflow,
 `stages-test.yml`, which `pipeline.yml` calls as one job (see Test stages).
 
+Build and `evaluate-pre` run beside the stages, not after them: build only
+packages the commit and `evaluate-pre` reads the code, and neither reads
+what the stages make. Nothing ships unless every stage passed: `release`
+and `deploy` check that themselves, so an artifact built for a commit whose
+tests failed is never taken by anything and expires with the run.
+
 On `dev`, a commit is built, tested, deployed to development and verified
-there. A target with no development environment (a Lambda with no
+there, and the tree its stages tested is recorded on it. A target with no development environment (a Lambda with no
 `lambda-function-name-development`) has `deploy` and `verify` skip
-development and say so. On `main`, a commit is built and tested again, evaluated before
-release, released, deployed to production behind the `production`
-environment, verified and evaluated after release. A pull request runs the
-stages up to `build` and deploys nothing; the promote pull request from
-`dev` into `main` is also evaluated, by `evaluate-pr`.
+development and say so. On `main`, a commit is built, tested again unless `dev` already tested
+its tree (see Testing a tree once), evaluated before release, released,
+deployed to production behind the `production` environment, verified and
+evaluated after release. A pull request runs the stages and `build` and
+deploys nothing. The promote pull request from `dev` into `main` runs only
+`evaluate-pr`: its head commit is `dev`'s tip, whose push run ran the stages
+on that same commit, and that run's checks (and its `pipeline / tested`
+status) show in the pull request's checks beside it. The ruleset on `main`
+requires `required.yml`, not the pipeline's run, so no required check is
+lost; `terraform-infra` keeps its stages on the promote pull request, for
+the plan.
+
+#### Testing a tree once
+
+A promote merges `dev` into `main` as a new commit, and `main` differs from
+`dev` only by its release commits: `CHANGELOG.md` and the version files
+`.releaserc.json`'s `@semantic-release/git` assets name. So the merge's
+tree is never byte-for-byte the tree `dev` tested, but it is that tree plus
+the release's own files.
+
+- On a push to `dev`, `mark-tested` records the stages' result (passed or
+  failed; nothing when they were cancelled) as the commit status
+  `pipeline / tested` on the commit, with the commit's tree hash and the
+  pipeline's fingerprint (a hash of this repository's workflows, actions and
+  `pipeline.yaml` at the commit the run used).
+- On a push to `main`, `tested` takes the merge's second parent (the `dev`
+  commit the promote merged) and skips the stages when all of these hold:
+  the merge differs from it only in the release's assets, a JSON asset
+  only in its version; its `pipeline / tested` status passed; and the
+  status names its tree and this same pipeline fingerprint. Otherwise, or
+  when anything cannot be read, the stages run as before. `build`,
+  `evaluate-pre`, `release` and `deploy` always run from `main`, and the
+  artifact is always built on `main` (the release's version is written at
+  build).
+
+The record is a commit status, so it needs only the `statuses` permission
+every caller already grants. The decision is the `tested-tree` action's
+script, which `scripts/test-tested-tree.sh` proves case by case.
 
 Release data reaches every later stage through job outputs in the same
 run: `evaluate-post` evaluates the version and commit `release` produced,
@@ -310,6 +351,7 @@ result to its own.
 | `unit-pytest-args` | `--cov=src --cov-report=term-missing` | Python profiles: appended to the `unit` pytest |
 | `integration-tests` | `tests/integration` | Python profiles: the integration tests' directory |
 | `integration-pytest-args` | empty | Python profiles: appended to the `integration` pytest |
+| `integration-shards` | `0` | Python profiles: run the `integration` pytest as this many parallel jobs (see Sharding the integration stage). `0` or `1`: one job |
 | `lint-commands`, `unit-commands` | empty | `catalog`: the shell commands the stage runs; empty skips it |
 | `integration-commands` | empty | `catalog`: the stage's commands. Python profiles: shell commands `integration` runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in `POSTGRES_CONTAINER_ID`, for a `docker exec` of its own client tools) and Node at `node-version` with corepack. For checks that need the database, such as a schema comparison or a black-box suite against the running app. Empty runs none |
 | `postgres-image` | empty | The `integration` stage's Postgres service container, by exact tag or digest (the fleet's APIs use `pgvector/pgvector:pg16`). Empty starts none; an image with no tag, or `:latest`, fails the stage |
@@ -343,6 +385,37 @@ are the names the fleet's integration suites read, and the address passes
 their guards (local, database named `*_test`). An API whose suite defaults
 to its own database name passes that name as `postgres-database`
 (`kaianolevine_test`, `deejaytools_test`).
+
+#### Sharding the integration stage
+
+With `integration-shards` above 1 (Python profiles), the integration stage's
+pytest runs as that many `integration shard` jobs side by side, each with a
+Postgres service container of its own, so the suites' row locks and their
+`*_test` guard are untouched:
+
+- **Split by file.** The test files the stage's arguments name
+  (`integration-tests` and the paths in `integration-pytest-args`; a test
+  file is what pyproject's `python_files` says, or pytest's default
+  `test_*.py` and `*_test.py`) are sorted, and shard *i* takes every file
+  whose place in the list is *i* modulo the count. Every file runs in
+  exactly one shard, and the same tree splits the same way. Options and
+  their values go to every shard.
+- **One floor.** A shard's coverage is not held to the floor
+  (`--cov-fail-under=0`). The `integration` job then checks that every
+  shard passed and every test file ran in exactly one shard, combines the
+  shards' coverage, and holds it to the repository's floor once: its
+  `[tool.coverage.report] fail_under`, or the `--cov-fail-under` its
+  arguments name.
+- **Extra checks beside the shards.** `integration-commands` run as their
+  own `integration-checks` job beside the shards, with the synced
+  environment, uv, its own Postgres service container, Node and the system
+  packages, rather than after a pytest.
+
+`integration` is still the stage's job and the `test` gate's input, so no
+check name changes. Without `integration-shards` the stage is one job, as
+before. The split is the `integration-shard` action's script, which
+`scripts/test-integration-shard.sh` proves case by case, and the self-test
+runs the api-service fixture in two shards.
 
 #### The contract suite
 
@@ -391,8 +464,8 @@ one or the other.
 #### How pipeline.yml composes them
 
 `pipeline.yml` calls this workflow as one job, with `$/` so a caller
-pinned to a tag runs the stages from that same tag, and `build` (see Build
-stage) needs it:
+pinned to a tag runs the stages from that same tag. `build` (see Build
+stage) runs beside it, and `release` and `deploy` need it:
 
 ```yaml
 jobs:
@@ -404,10 +477,12 @@ jobs:
     secrets:
       CONTRACT_SUITE_API_KEY: ${{ secrets.CONTRACT_SUITE_API_KEY }}
   build:
-    needs: stages
     uses: $/.github/workflows/stages-build.yml
     with:
       profile: ${{ inputs.profile }}
+  release:
+    needs: [stages, build, evaluate-pre]
+    # runs only when the stages passed (or dev's run passed them on this tree)
 ```
 
 In a repository's run the gate reports as `pipeline / stages / test`.
@@ -1024,8 +1099,9 @@ api-kaianolevine-com (`POST /v1/evaluations/runs`) for a deterministic
 conformance evaluation of one commit, pinned by its full `sha`, and records
 the phase on every finding.
 
-- **`evaluate-pr`** (`phase: pull-request`) runs after `build` on the
-  promote pull request, the one `promote.yml` keeps open from `dev` into
+- **`evaluate-pr`** (`phase: pull-request`) runs on the
+  promote pull request, on its own (the pull request's run has no stages
+  or build of its own, see Stage graph), the one `promote.yml` keeps open from `dev` into
   `main`, each time it is opened or updated, on its head commit
   (`github.event.pull_request.head.sha`). It waits and decides as
   `evaluate-pre` does, and its job is a check on the pull request: it fails
@@ -1040,8 +1116,9 @@ the phase on every finding.
   so does `terraform-infra`, which cuts no release and has no
   `evaluate-pre`.
 
-- **`evaluate-pre`** (`phase: pre-release`) runs on a push to `main` after
-  `build`, on the commit about to be released, and gates `release`. It waits
+- **`evaluate-pre`** (`phase: pre-release`) runs on a push to `main`
+  beside the stages and `build`, on the commit about to be released, and
+  gates `release`. It waits
   for the outcome and passes only when the evaluation is complete and holds
   no blocking finding. It fails as soon as a blocking finding arrives, and
   it fails when no decision comes within `evaluate-timeout-seconds` (fail

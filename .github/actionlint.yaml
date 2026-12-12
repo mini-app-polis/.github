@@ -24,7 +24,7 @@ paths:
       # every part of the stages from that tag. actionlint reads the action
       # form as a reference with no ref, and the workflow form as neither a
       # remote nor a local workflow.
-      - 'specifying action "\$/\.github/actions/(python-checks|setup-uv)" in invalid format because ref is missing'
+      - 'specifying action "\$/\.github/actions/(python-checks|setup-uv|integration-shard)" in invalid format because ref is missing'
       - 'reusable workflow call "\$/\.github/workflows/security\.yml" at "uses" is not following the format'
   .github/workflows/stages-build.yml:
     ignore:
@@ -57,6 +57,8 @@ paths:
       # pipeline calls, so a caller pinned to a tag runs every stage from
       # that tag.
       - 'reusable workflow call "\$/\.github/workflows/(stages-(test|build|evaluate|deploy|verify)|release|self-test)\.yml" at "uses" is not following the format'
+      # And for the tested-tree action, which tested and mark-tested run.
+      - 'specifying action "\$/\.github/actions/tested-tree" in invalid format because ref is missing'
   .github/workflows/self-test.yml:
     ignore:
       # The same `$/` form as pipeline.yml, which calls this file: a fleet

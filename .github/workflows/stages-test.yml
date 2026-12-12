@@ -83,6 +83,10 @@ on:
         description: "catalog: the shell commands the integration stage runs, beside the Postgres service container when one is named. Python profiles: shell commands the integration stage runs after its pytest, in the same job: the synced environment and uv, the Postgres service container (its id in POSTGRES_CONTAINER_ID) and Node at node-version with corepack are there. For a repository's extra checks that need the database (a schema check, a black-box suite against the running app). Empty runs none."
         type: string
         default: ""
+      integration-shards:
+        description: "Python profiles: run the integration stage's pytest as this many parallel jobs, each with its own Postgres service container and every Nth test file, then combine their coverage and hold it to the floor once (README, \"Sharding the integration stage\"). integration-commands then run as a job of their own beside the shards. 0 or 1: one job, as before."
+        type: number
+        default: 0
       postgres-image:
         description: "A Postgres image for the integration stage's service container, by exact tag or digest (pgvector/pgvector:pg16). Empty starts none."
         type: string
@@ -190,11 +194,15 @@ jobs:
       family: ${{ steps.resolve.outputs.family }}
       language: ${{ steps.resolve.outputs.language }}
       package-manager: ${{ steps.resolve.outputs.package-manager }}
+      # The integration shards, as a JSON list of their indexes: [0, 1, …]
+      # for a Python profile with integration-shards above 1, else [].
+      shards: ${{ steps.resolve.outputs.shards }}
     steps:
       - name: Resolve the profile
         id: resolve
         env:
           PROFILE: ${{ inputs.profile }}
+          SHARDS: ${{ inputs.integration-shards }}
         run: |
           set -euo pipefail
           # terraform-infra and shared-workflows have no package manager of
@@ -217,10 +225,15 @@ jobs:
               echo "::error::Unknown profile '${PROFILE}'. The profiles are listed in the README, under \"Profiles\"."
               exit 1 ;;
           esac
+          shards="[]"
+          if [ "${family}" = python ] && [ "${SHARDS%.*}" -gt 1 ]; then
+            shards="$(jq -cn --argjson n "${SHARDS%.*}" '[range($n)]')"
+          fi
           {
             echo "family=${family}"
             echo "language=${language}"
             echo "package-manager=${pm}"
+            echo "shards=${shards}"
           } >> "$GITHUB_OUTPUT"
 
   lint:
@@ -583,24 +596,33 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  integration:
+  # With integration-shards (Python profiles), the integration stage's
+  # pytest as that many parallel jobs (README, "Sharding the integration
+  # stage"): each takes every Nth test file of the sorted list the stage's
+  # arguments name, against a Postgres service container of its own, so the
+  # suites' locks and their *_test database guard are untouched. A shard's
+  # coverage is not held to the floor; it is kept for the integration job,
+  # which combines every shard's and holds that to the floor once. Skipped
+  # without integration-shards.
+  integration-shard:
     needs: profile
+    if: needs.profile.outputs.shards != '[]'
+    name: integration shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.profile.outputs.shards) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: stage-integration-${{ github.workflow }}-${{ github.ref }}-${{ inputs.profile }}-${{ inputs.working-directory }}
+      group: stage-integration-shard-${{ github.workflow }}-${{ github.ref }}-${{ inputs.profile }}-${{ inputs.working-directory }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     permissions:
       contents: read
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
-    # Real Postgres, never SQLite (TEST-015), when the caller names an image.
-    # An empty image starts no container. The credentials are the
-    # container's own, on a database that lives only as long as this job.
-    #
-    # The image is the caller's, so zizmor cannot see whether it is pinned.
-    # The first step fails the stage unless it is an exact tag or a digest.
+    # As the integration job's (TEST-015); the first step checks the pin.
     services:
       postgres:
         image: ${{ inputs.postgres-image }} # zizmor: ignore[unpinned-images]
@@ -620,9 +642,296 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: The database
+        env:
+          POSTGRES_IMAGE: ${{ inputs.postgres-image }}
+          POSTGRES_DATABASE: ${{ inputs.postgres-database }}
+        run: |
+          set -euo pipefail
+          # As the integration job's: pinned, *_test, through
+          # TEST_DATABASE_URL and DATABASE_URL.
+          if [ -n "${POSTGRES_IMAGE}" ]; then
+            case "${POSTGRES_IMAGE}" in
+              *@sha256:*) ;;
+              *:latest|*:latest@*) echo "::error::postgres-image '${POSTGRES_IMAGE}' is :latest; pin an exact tag or a digest."; exit 1 ;;
+              *:*) ;;
+              *) echo "::error::postgres-image '${POSTGRES_IMAGE}' has no tag; pin an exact tag or a digest."; exit 1 ;;
+            esac
+            case "${POSTGRES_DATABASE}" in
+              *_test) ;;
+              *) echo "::error::postgres-database '${POSTGRES_DATABASE}' must end in _test."; exit 1 ;;
+            esac
+            url="postgresql://postgres:postgres@localhost:5432/${POSTGRES_DATABASE}"
+            { echo "TEST_DATABASE_URL=${url}"; echo "DATABASE_URL=${url}"; } >> "$GITHUB_ENV"
+          fi
+
+      - name: This shard's test files
+        id: shard
+        uses: $/.github/actions/integration-shard
+        with:
+          mode: split
+          index: ${{ matrix.shard }}
+          count: ${{ inputs.integration-shards }}
+          pytest-args: ${{ inputs.integration-tests }} ${{ inputs.integration-pytest-args }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Install system packages (Python)
+        if: steps.shard.outputs.pytest-args != '' && inputs.system-packages != ''
+        timeout-minutes: 10
+        env:
+          PACKAGES: ${{ inputs.system-packages }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<< "$PACKAGES"
+          for package in "${packages[@]}"; do
+            if [[ ! "$package" =~ ^[a-z0-9][a-z0-9.+-]*$ ]]; then
+              echo "::error::system-packages: '$package' is not a package name."
+              exit 1
+            fi
+          done
+          sudo rm -f /var/lib/man-db/auto-update
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          for attempt in 1 2 3; do
+            if sudo timeout 180 apt-get "${apt_options[@]}" update -qq \
+              && sudo timeout 180 apt-get "${apt_options[@]}" install --yes --no-install-recommends "${packages[@]}"; then
+              exit 0
+            fi
+            echo "::warning::system-packages: attempt ${attempt} did not finish; trying again."
+            # An install cut off part way leaves dpkg to finish first.
+            sudo dpkg --configure -a || true
+          done
+          echo "::error::system-packages: apt did not install ${PACKAGES} in three attempts."
+          exit 1
+
+      - name: Integration tests (Python, this shard)
+        id: python
+        if: steps.shard.outputs.pytest-args != ''
+        uses: $/.github/actions/python-checks
+        with:
+          stage: integration
+          working-directory: ${{ inputs.working-directory }}
+          python-version: ${{ inputs.python-version }}
+          pytest-args: ${{ steps.shard.outputs.pytest-args }}
+
+      # The shard's coverage data under a name of its own, for the
+      # integration job to combine.
+      - name: Keep this shard's coverage
+        if: always()
+        env:
+          SHARD: ${{ matrix.shard }}
+          LIST: ${{ steps.shard.outputs.list }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/integration-shard-out"
+          mkdir -p "${out}"
+          if [ -n "${LIST}" ] && [ -f "${LIST}" ]; then cp "${LIST}" "${out}/shard-${SHARD}.txt"; fi
+          shopt -s nullglob dotglob
+          n=0
+          for f in .coverage .coverage.*; do
+            n=$((n + 1))
+            cp "${f}" "${out}/coverage-shard-${SHARD}-${n}.data"
+          done
+          echo "${n} coverage data file(s) kept"
+
+      - name: Upload this shard's coverage and test files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-shard-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/integration-shard-out
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Report
+        if: always()
+        env:
+          STATUS: ${{ job.status }}
+          SHARD: ${{ matrix.shard }}
+          COUNT: ${{ inputs.integration-shards }}
+          LOG: ${{ steps.python.outputs.log }}
+          LIST: ${{ steps.shard.outputs.list }}
+        run: |
+          {
+            printf '### integration shard %s of %s: %s\n\n' "$((SHARD + 1))" "${COUNT}" "${STATUS}"
+            if [ -n "${LIST}" ] && [ -f "${LIST}" ]; then printf '%s test files\n\n' "$(wc -l < "${LIST}")"; fi
+            if [ -n "${LOG}" ] && [ -f "${LOG}" ]; then
+              printf '```\n'; grep -E '^(\$ |FAILED)' "${LOG}" || true; printf '```\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # With integration-shards, a repository's integration-commands (its extra
+  # checks beside the database) as a job of their own, beside the shards
+  # rather than after a pytest: the synced environment and uv, a Postgres
+  # service container of its own (its id in POSTGRES_CONTAINER_ID), Node at
+  # node-version and the system packages, as in the one-job stage.
+  integration-checks:
+    needs: profile
+    if: needs.profile.outputs.shards != '[]' && inputs.integration-commands != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: stage-integration-checks-${{ github.workflow }}-${{ github.ref }}-${{ inputs.profile }}-${{ inputs.working-directory }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    services:
+      postgres:
+        image: ${{ inputs.postgres-image }} # zizmor: ignore[unpinned-images]
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ${{ inputs.postgres-database }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The database
+        env:
+          POSTGRES_IMAGE: ${{ inputs.postgres-image }}
+          POSTGRES_DATABASE: ${{ inputs.postgres-database }}
+        run: |
+          set -euo pipefail
+          # As the integration job's: pinned, *_test, through
+          # TEST_DATABASE_URL and DATABASE_URL.
+          if [ -n "${POSTGRES_IMAGE}" ]; then
+            case "${POSTGRES_IMAGE}" in
+              *@sha256:*) ;;
+              *:latest|*:latest@*) echo "::error::postgres-image '${POSTGRES_IMAGE}' is :latest; pin an exact tag or a digest."; exit 1 ;;
+              *:*) ;;
+              *) echo "::error::postgres-image '${POSTGRES_IMAGE}' has no tag; pin an exact tag or a digest."; exit 1 ;;
+            esac
+            case "${POSTGRES_DATABASE}" in
+              *_test) ;;
+              *) echo "::error::postgres-database '${POSTGRES_DATABASE}' must end in _test."; exit 1 ;;
+            esac
+            url="postgresql://postgres:postgres@localhost:5432/${POSTGRES_DATABASE}"
+            { echo "TEST_DATABASE_URL=${url}"; echo "DATABASE_URL=${url}"; } >> "$GITHUB_ENV"
+          fi
+
+      - name: Install system packages (Python)
+        if: inputs.system-packages != ''
+        timeout-minutes: 10
+        env:
+          PACKAGES: ${{ inputs.system-packages }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<< "$PACKAGES"
+          for package in "${packages[@]}"; do
+            if [[ ! "$package" =~ ^[a-z0-9][a-z0-9.+-]*$ ]]; then
+              echo "::error::system-packages: '$package' is not a package name."
+              exit 1
+            fi
+          done
+          sudo rm -f /var/lib/man-db/auto-update
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          for attempt in 1 2 3; do
+            if sudo timeout 180 apt-get "${apt_options[@]}" update -qq \
+              && sudo timeout 180 apt-get "${apt_options[@]}" install --yes --no-install-recommends "${packages[@]}"; then
+              exit 0
+            fi
+            echo "::warning::system-packages: attempt ${attempt} did not finish; trying again."
+            # An install cut off part way leaves dpkg to finish first.
+            sudo dpkg --configure -a || true
+          done
+          echo "::error::system-packages: apt did not install ${PACKAGES} in three attempts."
+          exit 1
+
+      - name: Set up uv
+        uses: $/.github/actions/setup-uv
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Set up Node for the extra checks
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Extra integration checks (Python)
+        env:
+          COMMANDS: ${{ inputs.integration-commands }}
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+          PYTHON_VERSION: ${{ inputs.python-version }}
+        run: |
+          set -euo pipefail
+          uv sync --locked --all-extras --python "${PYTHON_VERSION}"
+          fence='```'
+          printf '### integration checks (%s)\n\n%s\n%s\n%s\n' "${GITHUB_JOB}" "${fence}" "${COMMANDS}" "${fence}" >> "$GITHUB_STEP_SUMMARY"
+          bash -euo pipefail -c "${COMMANDS}"
+
+  # The stage itself. With integration-shards it runs no tests of its own:
+  # it passes only when every shard and the extra checks passed, every test
+  # file ran in exactly one shard, and the shards' combined coverage meets
+  # the floor (the repository's, or --cov-fail-under in its arguments).
+  integration:
+    needs: [profile, integration-shard, integration-checks]
+    if: ${{ !cancelled() && needs.profile.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: stage-integration-${{ github.workflow }}-${{ github.ref }}-${{ inputs.profile }}-${{ inputs.working-directory }}-${{ inputs.integration-shards }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    # Real Postgres, never SQLite (TEST-015), when the caller names an image.
+    # An empty image starts no container. The credentials are the
+    # container's own, on a database that lives only as long as this job.
+    #
+    # The image is the caller's, so zizmor cannot see whether it is pinned.
+    # The first step fails the stage unless it is an exact tag or a digest.
+    #
+    # Sharded, the shards have the containers, and this job none.
+    services:
+      postgres:
+        image: ${{ needs.profile.outputs.shards == '[]' && inputs.postgres-image || '' }} # zizmor: ignore[unpinned-images]
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ${{ inputs.postgres-database }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Every shard and the extra checks passed
+        if: needs.profile.outputs.shards != '[]'
+        env:
+          SHARDS: ${{ needs.integration-shard.result }}
+          CHECKS: ${{ needs.integration-checks.result }}
+          COMMANDS: ${{ inputs.integration-commands }}
+        run: |
+          set -euo pipefail
+          echo "shards: ${SHARDS}; extra checks: ${CHECKS}"
+          [ "${SHARDS}" = success ] || { echo "::error::An integration shard did not pass (${SHARDS})."; exit 1; }
+          if [ -n "${COMMANDS}" ] && [ "${CHECKS}" != success ]; then
+            echo "::error::The extra integration checks did not pass (${CHECKS})."; exit 1
+          fi
+
       - name: Decide what runs
         id: plan
         env:
+          SHARDED: ${{ needs.profile.outputs.shards != '[]' }}
+          SHARDS_COUNT: ${{ inputs.integration-shards }}
           FAMILY: ${{ needs.profile.outputs.family }}
           PROFILE: ${{ inputs.profile }}
           INTEGRATION_TESTS: ${{ inputs.integration-tests }}
@@ -659,6 +968,12 @@ jobs:
             echo "- Postgres service container \`${POSTGRES_IMAGE}\`, database \`${POSTGRES_DATABASE}\`, as \`TEST_DATABASE_URL\` and \`DATABASE_URL\`" >> "${RUNNER_TEMP}/stage-notes.md"
           fi
 
+          if [ "${SHARDED}" = true ]; then
+            echo "combine=true" >> "$GITHUB_OUTPUT"
+            echo "- sharded: ${SHARDS_COUNT} jobs, each with its own database; their coverage combined here" >> "${RUNNER_TEMP}/stage-notes.md"
+            exit 0
+          fi
+
           case "${FAMILY}" in
             python)
               if [ -n "${INTEGRATION_TESTS}" ] && [ -d "${INTEGRATION_TESTS}" ]; then
@@ -687,6 +1002,63 @@ jobs:
               else skip "No integration-commands: this repository names no integration tests for the stage to run."
               fi ;;
           esac
+
+      # Sharded: what the shards left, checked and combined.
+      - name: Download the shards' coverage and test files
+        if: steps.plan.outputs.combine == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: integration-shard-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/integration-shards
+          merge-multiple: true
+
+      - name: Every test file ran in exactly one shard
+        id: check
+        if: steps.plan.outputs.combine == 'true'
+        uses: $/.github/actions/integration-shard
+        with:
+          mode: check
+          count: ${{ inputs.integration-shards }}
+          lists: ${{ runner.temp }}/integration-shards
+          pytest-args: ${{ inputs.integration-tests }} ${{ inputs.integration-pytest-args }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Set up uv (combined coverage)
+        if: steps.plan.outputs.combine == 'true'
+        uses: $/.github/actions/setup-uv
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # The whole suite's coverage, from every shard, held to the floor once:
+      # the repository's [tool.coverage.report] fail_under, or the
+      # --cov-fail-under its arguments name.
+      - name: Combined coverage, against the floor
+        if: steps.plan.outputs.combine == 'true'
+        env:
+          DATA: ${{ runner.temp }}/integration-shards
+          FLOOR: ${{ steps.check.outputs.fail-under }}
+          PYTHON_VERSION: ${{ inputs.python-version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("${DATA}"/coverage-shard-*.data)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "- no shard measured coverage, so there is none to combine" >> "${RUNNER_TEMP}/stage-notes.md"
+            exit 0
+          fi
+          uv sync --locked --all-extras --python "${PYTHON_VERSION}"
+          uv run coverage combine --data-file=.coverage "${files[@]}"
+          floor=()
+          if [ -n "${FLOOR}" ]; then floor=(--fail-under="${FLOOR}"); fi
+          set +e
+          uv run coverage report -m "${floor[@]}" | tee "${RUNNER_TEMP}/coverage.txt"
+          status="${PIPESTATUS[0]}"
+          set -e
+          printf -- '- combined coverage of %s coverage files: %s\n' "${#files[@]}" "$(tail -n 1 "${RUNNER_TEMP}/coverage.txt")" >> "${RUNNER_TEMP}/stage-notes.md"
+          if [ "${status}" -ne 0 ]; then
+            echo "::error::The combined integration coverage is under the floor, or could not be reported."
+            exit "${status}"
+          fi
 
       # A program the tests run that the runner image lacks (README,
       # "Extension points"). Each name is checked before apt sees it.
@@ -794,7 +1166,7 @@ jobs:
           bash -euo pipefail -c "${COMMANDS}"
 
       - name: Report
-        if: always() && steps.plan.outputs.run == 'true'
+        if: always() && (steps.plan.outputs.run == 'true' || steps.plan.outputs.combine == 'true')
         env:
           STATUS: ${{ job.status }}
           PROFILE: ${{ inputs.profile }}
