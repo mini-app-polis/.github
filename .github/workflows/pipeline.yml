@@ -25,17 +25,22 @@
 #
 # What runs where:
 #
-#   every event         stages (lint, unit, integration, contract, security
-#                       and the `test` gate), then build
+#   every event but     stages (lint, unit, integration, contract, security
+#   the promote pull    and the `test` gate), then build
+#   request
 #   push to main        evaluate-pre, release, and when release published:
 #                       deploy to production, verify, evaluate-post
 #                       (a python-library's own publish job then puts the
 #                       release on PyPI: README, "Publishing a Python library")
 #   push to dev         deploy to development, verify
-#   pull request        nothing after build, except on the promote pull
-#                       request (base main, head dev): evaluate-pr, on its
-#                       head commit, which fails the pull request's check
-#                       on what would stop the release
+#   pull request        nothing after build
+#   promote pull        (base main, head dev, from this repository) only
+#   request             evaluate-pr, on its head commit, which fails the
+#                       pull request's check on what would stop the release.
+#                       No stages and no build: its head commit is dev's
+#                       tip, whose push run ran them on the same commit and
+#                       shows in the pull request's checks beside this run
+#                       (terraform-infra keeps its stages, for the plan)
 #
 #   shared-workflows    this repository: self-test (workflow static
 #                       analysis and the stages against a fixture per
@@ -356,7 +361,19 @@ permissions:
 jobs:
   # lint, unit, integration, contract and security, and `test`, the gate
   # over them: in the run, `pipeline / stages / test`.
+  #
+  # Not on the promote pull request (base main, head dev, from this
+  # repository): its head commit is dev's tip, and the push to dev ran the
+  # same stages on that commit. That run's checks are on the pull request's
+  # head commit too, so they show in the pull request's checks and nothing
+  # is tested twice. The ruleset on main requires required.yml, not this
+  # run. terraform-infra keeps them: its plan is a test stage and is read on
+  # the pull request.
   stages:
+    if: >-
+      !(github.event_name == 'pull_request' &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+        github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra')
     permissions:
       contents: read
       id-token: write # terraform-infra: the plan's read-only role
@@ -426,9 +443,14 @@ jobs:
   # fixture per profile (self-test.yml), and the release waits for them.
   # Every other profile skips it. It is called with `$/`, like the stages,
   # and asks for no more than they do, so it changes nothing for a caller
-  # of another profile.
+  # of another profile. Like the stages, it is left to the push run on the
+  # promote pull request.
   self-test:
-    if: inputs.profile == 'shared-workflows'
+    if: >-
+      inputs.profile == 'shared-workflows' &&
+      !(github.event_name == 'pull_request' &&
+        github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
+        github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
       id-token: write
@@ -442,9 +464,10 @@ jobs:
   # commit while it is open, so what would stop the release after the merge
   # shows on the pull request first. It gates nothing; evaluate-pre still
   # gates the release. Pull requests into dev skip it, and so does
-  # terraform-infra, which has no pre-release evaluation to foretell.
+  # terraform-infra, which has no pre-release evaluation to foretell. It
+  # reads the code, not the build, and the promote pull request's run has no
+  # stages or build of its own, so it waits on nothing.
   evaluate-pr:
-    needs: build
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' &&
