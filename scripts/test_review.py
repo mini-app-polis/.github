@@ -97,6 +97,31 @@ class DiffLines(unittest.TestCase):
         patch = "@@ -10,4 +10,5 @@\n keep\n-old\n+new\n+added\n keep2\n@@ -40 +41 @@\n+far"
         self.assertEqual(review.right_lines(patch), {10, 11, 12, 13, 41})
 
+    def test_the_diff_sent_numbers_the_lines_comments_may_take(self) -> None:
+        patch = "@@ -10,3 +10,3 @@\n keep\n-old\n+new\n keep2"
+        self.assertEqual(
+            review.numbered_patch(patch),
+            "@@ -10,3 +10,3 @@\n   10  keep\n      -old\n   11 +new\n   12  keep2",
+        )
+
+
+class Standards(unittest.TestCase):
+    def read(self, response) -> tuple[str, str]:
+        out = io.StringIO()
+        with mock.patch.object(review, "http", lambda *a, **k: response), redirect_stdout(out):
+            text = review.standards_text("https://api.example/v1/standards/catalog")
+        return text, out.getvalue()
+
+    def test_the_instructions_are_read_from_the_apis_envelope(self) -> None:
+        text, out = self.read({"data": {"reviewer_instructions": "# Rules\n"}, "meta": {}})
+        self.assertEqual(text, "# Rules\n")
+        self.assertEqual(out, "")
+
+    def test_a_catalog_without_instructions_warns(self) -> None:
+        text, out = self.read({"data": {"rules": []}, "meta": {}})
+        self.assertEqual(text, "")
+        self.assertIn("::warning::", out)
+
 
 class Task(unittest.TestCase):
     def test_the_headings_agent_pull_requests_carry(self) -> None:
@@ -209,7 +234,7 @@ class Fakes(unittest.TestCase):
         if url.endswith("/v1/reviews/spend"):
             return {"data": {"cost_usd": self.spent}}
         if "standards/catalog" in url:
-            return {"reviewer_instructions": "# Rules\n"}
+            return {"data": {"reviewer_instructions": "# Rules\n"}, "meta": {}}
         if "/compare/" in url:
             return {"status": "ahead", "files": self.files}
         if "check-runs" in url:
@@ -250,6 +275,8 @@ class Run(Fakes):
         model_call = [b for m, u, b in self.calls if "anthropic" in u][0]
         self.assertEqual(model_call["model"], "small")
         self.assertEqual(model_call["system"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertIn("# Rules", model_call["system"][0]["text"])
+        self.assertIn("    2 +b", model_call["messages"][0]["content"])
         record = self.posted("/v1/reviews/runs")[0]
         self.assertEqual(record["outcome"], "reviewed")
         self.assertEqual(record["last_commit"], HEAD)

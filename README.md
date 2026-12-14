@@ -2472,15 +2472,17 @@ others are not reviewed. `scripts/review.py` is the review:
   skipped with a one-line comment and no model call.
 - **One model call.** The coding standards' reviewer instructions (the
   published catalog's `reviewer_instructions`) and the repository's file
-  map are a cached prefix; the diff and the changed files in full follow,
-  under a size cap. The model returns structured findings through one
+  map are a cached prefix (read from the catalog response's `data`); the
+  diff, each line led by its number in the new file, and the changed files
+  in full follow, under a size cap. The model returns structured findings through one
   forced tool call, never an agent loop. An agent pull request is reviewed
   first against the Done when and Constraints its body carries, then
   against the standards.
 - **One GitHub review.** A summary, the task verdict for an agent pull
   request, the head commit's failing checks, a file-by-file walkthrough,
   and inline comments on changed lines, each with its severity and rule,
-  with a suggestion block where the fix is a small edit.
+  with a suggestion block (GitHub's commit-suggestion button) wherever the
+  fix is an edit of the lines the comment covers.
 - **Incremental.** A new push is reviewed only from the last commit
   reviewed, which the API keeps; a head already reviewed is left alone.
 - **Capped and recorded.** Before the call it estimates the cost (four
