@@ -1,3 +1,10 @@
+# [3.56.0](https://github.com/mini-app-polis/.github/compare/v3.55.0...v3.56.0) (2026-12-14)
+
+
+### Features
+
+* **agent:** read the repair budget from the organization's AGENT_REPAIR_BUDGET_USD ([e82ed9e](https://github.com/mini-app-polis/.github/commit/e82ed9e70a900d4ca0d7af82110eaa12064cd69f))
+
 # [3.55.0](https://github.com/mini-app-polis/.github/compare/v3.54.0...v3.55.0) (2026-12-14)
 
 
