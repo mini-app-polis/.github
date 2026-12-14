@@ -15,6 +15,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -214,7 +215,7 @@ class Run(unittest.TestCase):
             return {"check_runs": [{"name": "unit", "conclusion": "failure"}, {"name": "pipeline / review", "conclusion": "failure"}]}
         if url.endswith("/status"):
             return {"statuses": []}
-        if "api.anthropic.com" in url:
+        if urlparse(url).hostname == "api.anthropic.com":
             return {
                 "content": [{"type": "tool_use", "name": "post_review", "input": {
                     "summary": "Fine.", "walkthrough": [],
@@ -298,6 +299,27 @@ class Run(unittest.TestCase):
         self.env["REVIEW_MODELS"] = ""
         self.assertEqual(self.go(), 0)
         self.assertIn("no model is set", self.posted("/v1/reviews/runs")[0]["reason"])
+
+
+class UserAgent(unittest.TestCase):
+    def test_every_request_names_the_reviewer(self) -> None:
+        seen = []
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(request, timeout=None):
+            seen.append(request.get_header("User-agent"))
+            return Response(b"{}")
+
+        with mock.patch.object(review.urllib.request, "urlopen", fake_urlopen):
+            review.http("GET", "https://api.example.test/v1/x")
+            review.text_get("https://api.example.test/v1/y")
+        self.assertEqual(seen, [review.USER_AGENT, review.USER_AGENT])
 
 
 if __name__ == "__main__":

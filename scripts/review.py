@@ -104,6 +104,11 @@ class Failure(Exception):
     """A step failed; the message says which."""
 
 
+#: Sent on every request. The API's edge refuses the default urllib agent
+#: (403, error code 1010), so the reviewer names itself.
+USER_AGENT = "pull-request-reviewer/1 (+https://github.com/mini-app-polis/.github)"
+
+
 # ── HTTP ──────────────────────────────────────────────────────────────────
 
 
@@ -112,6 +117,7 @@ def http(method: str, url: str, *, headers: dict[str, str] | None = None,
     """One JSON request. Returns the decoded body, or raises Failure."""
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method)
+    request.add_header("User-Agent", USER_AGENT)
     for key, value in (headers or {}).items():
         request.add_header(key, value)
     if data is not None:
@@ -129,6 +135,7 @@ def http(method: str, url: str, *, headers: dict[str, str] | None = None,
 
 def text_get(url: str, *, headers: dict[str, str] | None = None) -> str:
     request = urllib.request.Request(url)
+    request.add_header("User-Agent", USER_AGENT)
     for key, value in (headers or {}).items():
         request.add_header(key, value)
     try:
