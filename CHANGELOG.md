@@ -1,3 +1,10 @@
+## [3.56.1](https://github.com/mini-app-polis/.github/compare/v3.56.0...v3.56.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **review:** read the standards from the catalog envelope and ask for commit suggestions ([725598c](https://github.com/mini-app-polis/.github/commit/725598c18fd87350a3325e550d8891fd17fa8a9a))
+
 # [3.56.0](https://github.com/mini-app-polis/.github/compare/v3.55.0...v3.56.0) (2026-12-14)
 
 
