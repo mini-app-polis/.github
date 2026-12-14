@@ -1,3 +1,11 @@
+# [3.55.0](https://github.com/mini-app-polis/.github/compare/v3.54.0...v3.55.0) (2026-12-14)
+
+
+### Features
+
+* **review:** answer the owner's /reviewer chat and commands on agent and promote pull requests ([5cbb01c](https://github.com/mini-app-polis/.github/commit/5cbb01c119c1620781346eb7327f60558100f92e))
+* **review:** harvest review threads and session corrections into candidate coding standards monthly ([0b9bb56](https://github.com/mini-app-polis/.github/commit/0b9bb5655e86d83a5351c226b038d2b6808e925e))
+
 # [3.54.0](https://github.com/mini-app-polis/.github/compare/v3.53.0...v3.54.0) (2026-12-14)
 
 
