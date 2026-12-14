@@ -536,6 +536,23 @@ jobs:
       - name: Every request, decide and poll case decides as it should
         run: bash scripts/test-evaluate-decision.sh
 
+  # The pull request reviewer's script (scripts/review.py), case by case:
+  # which pull requests it reviews, the free filter, the caps, the review it
+  # posts and the record it makes, with GitHub, the API and the model
+  # replaced. No request leaves the runner.
+  review-script:
+    name: review script check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every review, skip and record case decides as it should
+        run: python3 scripts/test_review.py
+
   # The evaluation stages (stages-evaluate.yml) against the stand-in API.
   # Evaluation asks about a commit, not a profile's build, so each case runs
   # once rather than per fixture. evaluate-pre passes on a clean evaluation,
@@ -761,7 +778,7 @@ jobs:
   gate:
     name: gate
     if: always()
-    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, evaluate, fixture-workflows, fixture, detect-language]
+    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, review-script, evaluate, fixture-workflows, fixture, detect-language]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

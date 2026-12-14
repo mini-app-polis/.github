@@ -48,6 +48,9 @@
 #                       tip, whose push run ran them on the same commit and
 #                       shows in the pull request's checks beside this run
 #                       (terraform-infra keeps its stages, for the plan)
+#   agent and promote   review too, after the stages (review.yml): one
+#   pull requests       capped model call posted as a GitHub review;
+#                       advisory, it blocks nothing
 #
 #   shared-workflows    this repository: self-test (workflow static
 #                       analysis and the stages against a fixture per
@@ -79,6 +82,8 @@
 #   RAILWAY_TOKEN_DEVELOPMENT       development's project tokens;
 #                                   railway-cron: production's alone
 #   CLOUDFLARE_PAGES_API_TOKEN      astro-site
+#   REVIEWER_API_KEY,               review: records each review run and
+#   REVIEWER_ANTHROPIC_API_KEY      reads the month's spend; the model key
 #
 # The inputs are the stage workflows' own, by the same names and with the
 # same defaults; each stage's description says what an input means. Where a
@@ -347,6 +352,11 @@ on:
         description: "npm-library: the registry the release publishes to."
         type: string
         default: "https://registry.npmjs.org"
+      # review.yml
+      review-severities:
+        description: "The severities the pull request review posts, comma-separated: the repository's strictness (README, \"The pull request reviewer\")."
+        type: string
+        default: "ERROR,WARN,INFO"
     # For a caller's own jobs after the pipeline, such as one that acts on a
     # fresh production deploy: `needs: pipeline`, then these.
     outputs:
@@ -555,6 +565,24 @@ jobs:
       sha: ${{ github.event.pull_request.head.sha }}
     secrets:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+
+  # The pull request reviewer (review.yml): agent pull requests (drafts into
+  # dev from agent/ branches) and promote pull requests, after the stages so
+  # their failing checks are known; a promote's stages are skipped, so it
+  # starts at once. Advisory: nothing waits on it and it blocks nothing.
+  review:
+    needs: stages
+    if: always() && github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: read
+    uses: $/.github/workflows/review.yml
+    with:
+      severities: ${{ inputs.review-severities }}
+    secrets:
+      api-key: ${{ secrets.REVIEWER_API_KEY }}
+      anthropic-api-key: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
 
   # terraform-infra cuts no release, so nothing waits on a pre-release
   # evaluation: it is evaluated once main is applied. It reads the code, not

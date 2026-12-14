@@ -2458,6 +2458,78 @@ repository a target.
   needs the caller on `main`, so a new target starts working after its
   first promotion.
 
+## The pull request reviewer
+
+`.github/workflows/review.yml` reviews agent pull requests (drafts into
+`dev` from an `agent/` branch) and promote pull requests (`dev` into
+`main`) against the owner's coding standards (ecosystem-standards
+ADR-0019). The pipeline runs it on a pull request's run, after the stages;
+others are not reviewed. `scripts/review.py` is the review:
+
+- **The free filter first.** A promote whose changes are only lockfiles,
+  generated or release files (`facts.json`, `CHANGELOG.md`), documentation,
+  or dependency and version lines in `pyproject.toml` or `package.json` is
+  skipped with a one-line comment and no model call.
+- **One model call.** The coding standards' reviewer instructions (the
+  published catalog's `reviewer_instructions`) and the repository's file
+  map are a cached prefix; the diff and the changed files in full follow,
+  under a size cap. The model returns structured findings through one
+  forced tool call, never an agent loop. An agent pull request is reviewed
+  first against the Done when and Constraints its body carries, then
+  against the standards.
+- **One GitHub review.** A summary, the task verdict for an agent pull
+  request, the head commit's failing checks, a file-by-file walkthrough,
+  and inline comments on changed lines, each with its severity and rule,
+  with a suggestion block where the fix is a small edit.
+- **Incremental.** A new push is reviewed only from the last commit
+  reviewed, which the API keeps; a head already reviewed is left alone.
+- **Capped and recorded.** Before the call it estimates the cost (four
+  characters a token, the prefix as a cache write, the output at its
+  limit) and reads the month's spend from the API. A review over the
+  per-review cap, or past the monthly cap, is skipped with a comment; a
+  promote stops one review short of the monthly cap, so an agent pull
+  request can still be reviewed. Every run, reviewed or skipped, is
+  recorded through `POST /v1/reviews/runs` with its cost and findings by
+  severity.
+- **Advisory.** It posts comments and blocks nothing: not a required
+  check, and the job continues on error.
+
+### Inputs
+
+| Input | Default | What it is |
+|---|---|---|
+| `severities` | `ERROR,WARN,INFO` | The severities posted: the repository's strictness. A caller sets it through the pipeline's `review-severities`. |
+| `max-context-chars` | `300000` | The cap on the diff and files sent. |
+| `max-output-tokens` | `4096` | The model's output limit. |
+| `api-url` | `https://api.kaianolevine.com` | Where runs are recorded. |
+
+### Secrets and variables
+
+All organization-level, synced from Doppler by infra:
+
+| Name | Kind | What it is |
+|---|---|---|
+| `REVIEWER_API_KEY` | secret | The reviewer machine's API key. Without it nothing is reviewed or recorded. |
+| `REVIEWER_ANTHROPIC_API_KEY` | secret | The reviewer's own Anthropic workspace, with its own spend limit. |
+| `REVIEW_MODELS` | variable | `{"promote": model, "agent": model}`: the small model for promotes, the stronger for agent pull requests. |
+| `REVIEW_MODEL_PRICES` | variable | `{model: {"input", "output", "cache_write", "cache_read"}}`, USD per million tokens. A model without a price is not run. |
+| `REVIEW_BUDGET_PER_REVIEW_USD` | variable | The cap on one review's estimate. 0 skips every review. |
+| `REVIEW_BUDGET_MONTHLY_USD` | variable | The cap on the month's recorded spend. 0 skips every review. |
+
+### The dry-run
+
+`python3 scripts/review.py estimate` takes pull requests (`owner/repo#N`)
+with the models, prices, output limit and context cap, and reports each
+one's kind, whether the free filter skips it, and the estimated tokens and
+cost of its review, from GitHub alone: no model call and no write. The caps
+are set from it before the first paid review.
+
+```bash
+python3 scripts/review.py estimate mini-app-polis/watcher-cog#312 \
+  --models "$REVIEW_MODELS" --prices "$REVIEW_MODEL_PRICES" \
+  --output-tokens 4096 --max-context-chars 300000
+```
+
 ## Fleet-wide re-locks
 
 Two workflows here are not called by anything. They run in this repository,

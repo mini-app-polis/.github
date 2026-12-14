@@ -1,0 +1,729 @@
+#!/usr/bin/env python3
+"""Review an agent or promote pull request with one capped model call.
+
+review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
+
+  run
+      Reviews the pull request named by the environment (below). An agent
+      pull request (a draft into dev from an agent/ branch) is reviewed
+      against its task's Done when and Constraints, then the standards; a
+      promote pull request (dev into main) against the standards. Others are
+      not reviewed. A promote whose changes are only dependency updates,
+      documentation or generated files is skipped with a one-line note and
+      no model call. Otherwise one request to the model API, with the
+      standards' reviewer instructions and the repository's file map as a
+      cached prefix and the diff with the changed files in full after it,
+      returns structured findings, posted as one GitHub review. A new push
+      is reviewed only from the last commit reviewed. Before the call the
+      month's spend is read from the API and the cost estimated; a review
+      past a cap is skipped with a comment, and every run is recorded
+      through the API. Advisory only: it posts comments and blocks nothing.
+
+  estimate OWNER/REPO#N [...] --models JSON --prices JSON [--output-tokens N]
+      The dry-run: for each pull request named, the kind, whether the free
+      filter skips it, and the estimated tokens and cost of its review, from
+      GitHub alone. No model call and no write anywhere.
+
+Every value that sets what a review costs comes from outside the code:
+models, prices and caps from the organization's variables, which Doppler
+syncs, read through the environment.
+
+  REVIEW_MODELS            {"promote": model, "agent": model}
+  REVIEW_MODEL_PRICES      {model: {"input", "output", "cache_write",
+                            "cache_read"}}, USD per million tokens
+  REVIEW_BUDGET_PER_REVIEW_USD, REVIEW_BUDGET_MONTHLY_USD
+  REVIEW_SEVERITIES        which severities are posted (default all)
+  REVIEW_MAX_CONTEXT_CHARS the size cap on the diff and files sent
+  REVIEW_MAX_OUTPUT_TOKENS the model's output limit
+
+Tokens are estimated at four characters each, before the call; the cost
+recorded is the one the model's usage reports.
+
+Standard library only, so it runs on a bare runner.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+SEVERITIES = ("ERROR", "WARN", "INFO")
+
+#: Characters per token, for the estimate made before the call.
+CHARS_PER_TOKEN = 4
+
+#: Files a promote may change and still need no review: lockfiles,
+#: generated records and release files. Matched against the whole path and
+#: the file name.
+GENERATED = (
+    "*.lock",
+    "uv.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    ".terraform.lock.hcl",
+    "facts.json",
+    "CHANGELOG.md",
+)
+
+#: Documentation.
+DOCUMENTATION = ("*.md", "*.rst", "docs/*", "*/docs/*", "LICENSE")
+
+#: Manifests whose changed lines may be dependency or version lines only.
+MANIFESTS = ("pyproject.toml", "package.json")
+
+#: A dependency or version line in a manifest: `"pkg>=1.2,<2",`,
+#: `"pkg": "^1.2.3",`, `version = "1.2.3"`, `"version": "1.2.3",`.
+_DEPENDENCY_LINE = re.compile(
+    r"""^\s*(
+        "[A-Za-z0-9_.\-\[\],@/ ]+\s*([<>=!~^]=?|@)\s*[^"]*",?
+      | "[@A-Za-z0-9_.\-/]+"\s*:\s*"[~^<>=*]?[0-9][^"]*",?
+      | "?version"?\s*[=:]\s*"[0-9][^"]*",?
+    )\s*$""",
+    re.VERBOSE,
+)
+
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+class Failure(Exception):
+    """A step failed; the message says which."""
+
+
+#: Sent on every request. The API's edge refuses the default urllib agent
+#: (403, error code 1010), so the reviewer names itself.
+USER_AGENT = "pull-request-reviewer/1 (+https://github.com/mini-app-polis/.github)"
+
+
+# ── HTTP ──────────────────────────────────────────────────────────────────
+
+
+def http(method: str, url: str, *, headers: dict[str, str] | None = None,
+         body: Any = None, timeout: float = 60) -> Any:
+    """One JSON request. Returns the decoded body, or raises Failure."""
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data=data, method=method)
+    request.add_header("User-Agent", USER_AGENT)
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")[:500]
+        raise Failure(f"{method} {url}: HTTP {exc.code} {detail}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise Failure(f"{method} {url}: {exc}") from exc
+    return json.loads(raw) if raw else None
+
+
+def text_get(url: str, *, headers: dict[str, str] | None = None) -> str:
+    request = urllib.request.Request(url)
+    request.add_header("User-Agent", USER_AGENT)
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read().decode(errors="replace")
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise Failure(f"GET {url}: {exc}") from exc
+
+
+class GitHub:
+    def __init__(self, api: str, token: str, repository: str):
+        self.api = api.rstrip("/")
+        self.repository = repository
+        self.headers = {"Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28"}
+        if token:
+            self.headers["Authorization"] = f"Bearer {token}"
+
+    def get(self, path: str) -> Any:
+        return http("GET", f"{self.api}/repos/{self.repository}/{path}", headers=self.headers)
+
+    def post(self, path: str, body: Any) -> Any:
+        return http("POST", f"{self.api}/repos/{self.repository}/{path}",
+                    headers=self.headers, body=body)
+
+    def pages(self, path: str, limit: int = 30) -> list[Any]:
+        out: list[Any] = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, limit + 1):
+            batch = self.get(f"{path}{sep}per_page=100&page={page}")
+            out.extend(batch)
+            if len(batch) < 100:
+                break
+        return out
+
+
+class Api:
+    """The fleet API's review records, as the reviewer machine."""
+
+    def __init__(self, base: str, key: str):
+        self.base = base.rstrip("/")
+        self.headers = {"Authorization": f"Bearer {key}"}
+
+    def spend(self) -> dict[str, Any]:
+        return http("GET", f"{self.base}/v1/reviews/spend", headers=self.headers)["data"]
+
+    def last_commit(self, repository: str, pull_request: int) -> str | None:
+        query = urllib.parse.urlencode({"repository": repository, "pull_request": pull_request})
+        data = http("GET", f"{self.base}/v1/reviews/last-reviewed-commit?{query}",
+                    headers=self.headers)["data"]
+        return data.get("commit")
+
+    def record(self, run: dict[str, Any]) -> None:
+        http("POST", f"{self.base}/v1/reviews/runs", headers=self.headers, body=run)
+
+
+# ── what is reviewed ──────────────────────────────────────────────────────
+
+
+def classify(pr: dict[str, Any], repository: str, *, merged: bool = False) -> str | None:
+    """agent, promote, or None for a pull request that is not reviewed.
+
+    merged: the pull request is read after the fact (the dry-run), when an
+    agent pull request is no longer a draft, having been marked ready to
+    merge.
+    """
+    base = pr["base"]["ref"]
+    head = pr["head"]["ref"]
+    same_repo = (pr["head"].get("repo") or {}).get("full_name") == repository
+    if not same_repo:
+        return None
+    if base == "main" and head == "dev":
+        return "promote"
+    if base == "dev" and head.startswith("agent/") and (pr.get("draft") or merged):
+        return "agent"
+    return None
+
+
+def _matches(path: str, patterns: tuple[str, ...]) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatch(path, p) or fnmatch.fnmatch(name, p) for p in patterns)
+
+
+def _changed_lines(patch: str) -> list[str]:
+    return [
+        line[1:]
+        for line in patch.splitlines()
+        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+    ]
+
+
+def skip_reason(files: list[dict[str, Any]]) -> str | None:
+    """Why a promote needs no review, or None when it does.
+
+    It needs none when every changed file is a lockfile, a generated record,
+    a release file or documentation, or a manifest whose changed lines are
+    all dependency or version lines.
+    """
+    if not files:
+        return "no file changes"
+    for f in files:
+        path = f["filename"]
+        if _matches(path, GENERATED) or _matches(path, DOCUMENTATION):
+            continue
+        if _matches(path, MANIFESTS):
+            patch = f.get("patch")
+            lines = [ln for ln in _changed_lines(patch or "") if ln.strip()]
+            if patch is not None and all(_DEPENDENCY_LINE.match(ln) for ln in lines):
+                continue
+        return None
+    return "only dependency updates, documentation or generated files changed"
+
+
+def right_lines(patch: str) -> set[int]:
+    """Lines of the new file a review comment may sit on: the diff's added
+    and context lines."""
+    out: set[int] = set()
+    line = 0
+    for raw in (patch or "").splitlines():
+        hunk = _HUNK.match(raw)
+        if hunk:
+            line = int(hunk.group(1))
+            continue
+        if not line:
+            continue
+        if raw.startswith("-"):
+            continue
+        if raw.startswith(("+", " ")):
+            out.add(line)
+            line += 1
+    return out
+
+
+def task_sections(body: str) -> dict[str, str]:
+    """The Done when and Constraints an agent pull request carries."""
+    out: dict[str, str] = {}
+    for name in ("Done when", "Constraints"):
+        match = re.search(rf"^### {name}\s*\n(.*?)(?=^### |\Z)", body or "", re.S | re.M)
+        out[name] = match.group(1).strip() if match else ""
+    return out
+
+
+# ── cost ──────────────────────────────────────────────────────────────────
+
+
+def tokens(chars: int) -> int:
+    return math.ceil(chars / CHARS_PER_TOKEN)
+
+
+def estimate_cost(prefix_chars: int, rest_chars: int, output_tokens: int,
+                  price: dict[str, float]) -> float:
+    """Upper-bound cost of one review: the prefix written to the cache, the
+    rest read as input, and the output at its limit."""
+    return (
+        tokens(prefix_chars) * price["cache_write"]
+        + tokens(rest_chars) * price["input"]
+        + output_tokens * price["output"]
+    ) / 1_000_000
+
+
+def usage_cost(usage: dict[str, Any], price: dict[str, float]) -> float:
+    return (
+        usage.get("input_tokens", 0) * price["input"]
+        + usage.get("cache_creation_input_tokens", 0) * price["cache_write"]
+        + usage.get("cache_read_input_tokens", 0) * price["cache_read"]
+        + usage.get("output_tokens", 0) * price["output"]
+    ) / 1_000_000
+
+
+def cap_reason(kind: str, estimate: float, per_review: float, monthly: float,
+               spent: float) -> str | None:
+    """Why a review may not run on cost, or None.
+
+    A promote stops one review short of the monthly cap, so an agent pull
+    request can still be reviewed when promotes alone would be skipped.
+    """
+    if per_review <= 0 or monthly <= 0:
+        return "the review budget is 0"
+    if estimate > per_review:
+        return f"the estimate ${estimate:.4f} is over the per-review cap ${per_review:.2f}"
+    limit = monthly if kind == "agent" else monthly - per_review
+    if spent + estimate > limit:
+        return f"this month's review spend ${spent:.2f} is at the monthly cap ${monthly:.2f}"
+    return None
+
+
+# ── the prompt and the call ───────────────────────────────────────────────
+
+REVIEW_TOOL = {
+    "name": "post_review",
+    "description": "Post the review of this pull request.",
+    "input_schema": {
+        "type": "object",
+        "required": ["summary", "walkthrough", "findings"],
+        "properties": {
+            "summary": {"type": "string", "description": "What the change does, in two or three sentences."},
+            "objective": {
+                "type": "object",
+                "description": "Agent pull requests only: whether the change meets its task.",
+                "required": ["verdict", "notes"],
+                "properties": {
+                    "verdict": {"type": "string", "enum": ["met", "partly met", "not met"]},
+                    "notes": {"type": "string"},
+                },
+            },
+            "walkthrough": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["path", "summary"],
+                    "properties": {"path": {"type": "string"}, "summary": {"type": "string"}},
+                },
+            },
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["path", "line", "severity", "rule", "message"],
+                    "properties": {
+                        "path": {"type": "string"},
+                        "line": {"type": "integer", "description": "Line in the new file."},
+                        "start_line": {"type": "integer", "description": "First line, for a finding over several lines."},
+                        "severity": {"type": "string", "enum": list(SEVERITIES)},
+                        "rule": {"type": "string", "description": "The rule ID it rests on, or 'general'."},
+                        "message": {"type": "string"},
+                        "suggestion": {"type": "string", "description": "Replacement text for the lines, when the fix is a small edit."},
+                    },
+                },
+            },
+        },
+    },
+}
+
+INSTRUCTIONS = """You review one pull request against the coding standards below.
+Report only real problems in the changed lines, each on the line it concerns,
+with the rule it rests on (a rule ID from the standards, or "general"). Give a
+suggestion only when the fix is a small edit of those exact lines. Do not
+restate what the code does as a finding. Call post_review once.
+"""
+
+
+@dataclass
+class Context:
+    prefix: str
+    rest: str
+    paths: list[str] = field(default_factory=list)
+
+    @property
+    def chars(self) -> tuple[int, int]:
+        return len(self.prefix), len(self.rest)
+
+
+def build_context(*, kind: str, standards: str, file_map: list[str],
+                  files: list[dict[str, Any]], read_file, body: str,
+                  max_chars: int) -> Context:
+    prefix = (
+        INSTRUCTIONS
+        + "\n# Coding standards\n\n" + (standards or "(none published)")
+        + "\n\n# Repository files\n\n" + "\n".join(file_map)
+    )
+    parts: list[str] = []
+    if kind == "agent":
+        task = task_sections(body)
+        parts.append(
+            "# The task this pull request is for\n\nReview it against the task first "
+            "(set objective), then against the standards.\n\n## Done when\n\n"
+            + (task["Done when"] or "Not stated")
+            + "\n\n## Constraints\n\n" + (task["Constraints"] or "None")
+        )
+    parts.append("# Diff\n")
+    for f in files:
+        parts.append(f"## {f['filename']} ({f.get('status')})\n```diff\n{f.get('patch') or '(no text diff)'}\n```")
+    used = sum(len(p) for p in parts)
+    shown: list[str] = []
+    for f in files:
+        if f.get("status") == "removed":
+            continue
+        content = read_file(f["filename"])
+        if content is None:
+            continue
+        block = f"## {f['filename']}\n```\n{content}\n```"
+        if used + len(block) > max_chars:
+            continue
+        parts.append(block if shown else "# Changed files in full\n\n" + block)
+        shown.append(f["filename"])
+        used += len(block)
+    return Context(prefix=prefix, rest="\n\n".join(parts), paths=shown)
+
+
+def call_model(*, key: str, model: str, context: Context, max_output: int) -> dict[str, Any]:
+    body = {
+        "model": model,
+        "max_tokens": max_output,
+        "system": [{"type": "text", "text": context.prefix, "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": context.rest}],
+        "tools": [REVIEW_TOOL],
+        "tool_choice": {"type": "tool", "name": "post_review"},
+    }
+    return http(
+        "POST",
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+        body=body,
+        timeout=300,
+    )
+
+
+def review_input(response: dict[str, Any]) -> dict[str, Any]:
+    for block in response.get("content") or []:
+        if block.get("type") == "tool_use" and block.get("name") == "post_review":
+            return block.get("input") or {}
+    raise Failure("the model returned no review")
+
+
+# ── the GitHub review ─────────────────────────────────────────────────────
+
+
+def count(findings: list[dict[str, Any]]) -> dict[str, int]:
+    out = {"error": 0, "warn": 0, "info": 0}
+    for f in findings:
+        key = str(f.get("severity", "")).lower()
+        if key in out:
+            out[key] += 1
+    return out
+
+
+def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
+            lines: dict[str, set[int]], failing: list[str] | None,
+            reviewed_from: str | None) -> tuple[str, list[dict[str, Any]]]:
+    """The review body and its inline comments."""
+    comments: list[dict[str, Any]] = []
+    outside: list[str] = []
+    for f in review.get("findings") or []:
+        if f.get("severity") not in allowed:
+            continue
+        path, line = f.get("path"), f.get("line")
+        start = f.get("start_line")
+        text = f"**{f['severity']}** · {f.get('rule') or 'general'}\n\n{f.get('message', '')}"
+        suggestion = f.get("suggestion")
+        if suggestion is not None:
+            text += f"\n\n```suggestion\n{suggestion}\n```"
+        valid = lines.get(path, set())
+        if isinstance(line, int) and line in valid and (start is None or (start in valid and start < line)):
+            comment = {"path": path, "line": line, "side": "RIGHT", "body": text}
+            if start is not None:
+                comment.update(start_line=start, start_side="RIGHT")
+            comments.append(comment)
+        else:
+            outside.append(f"- `{path}:{line}` **{f['severity']}** · {f.get('rule') or 'general'}: {f.get('message', '')}")
+
+    out = ["## Review", "", review.get("summary", "").strip()]
+    if reviewed_from:
+        out += ["", f"Reviewed from `{reviewed_from[:7]}`, the last commit already reviewed."]
+    objective = review.get("objective")
+    if kind == "agent" and objective:
+        out += ["", f"**Task:** {objective.get('verdict', '')}. {objective.get('notes', '')}".rstrip()]
+    if failing is None:
+        out += ["", "**Failing checks:** not readable from this run."]
+    elif failing:
+        out += ["", "**Failing checks:**", *[f"- {name}" for name in failing]]
+    walk = review.get("walkthrough") or []
+    if walk:
+        out += ["", "### Walkthrough", "", "| File | Change |", "|---|---|"]
+        out += [f"| `{w.get('path')}` | {str(w.get('summary', '')).replace('|', '/')} |" for w in walk]
+    if outside:
+        out += ["", "### Findings outside the diff", "", *outside]
+    out += ["", "_Advisory: this review blocks nothing._"]
+    return "\n".join(out).strip() + "\n", comments
+
+
+def failing_checks(gh: GitHub, sha: str, own: str) -> list[str] | None:
+    """Failed checks and statuses on the commit, by name; None when the
+    run cannot read them."""
+    try:
+        runs = gh.get(f"commits/{sha}/check-runs?per_page=100").get("check_runs", [])
+        statuses = gh.get(f"commits/{sha}/status").get("statuses", [])
+    except Failure:
+        return None
+    names = [
+        r["name"] for r in runs
+        if r.get("conclusion") in ("failure", "timed_out", "cancelled", "action_required")
+        and own not in r["name"]
+    ]
+    names += [s["context"] for s in statuses if s.get("state") in ("failure", "error")]
+    return sorted(set(names))
+
+
+# ── run ───────────────────────────────────────────────────────────────────
+
+
+def env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+def env_float(name: str) -> float:
+    try:
+        return float(env(name, "0"))
+    except ValueError:
+        return 0.0
+
+
+def file_map(workspace: Path) -> list[str]:
+    result = subprocess.run(["git", "-C", str(workspace), "ls-files"],
+                            capture_output=True, text=True, check=False)
+    return result.stdout.splitlines()
+
+
+def standards_text(url: str) -> str:
+    try:
+        return str(http("GET", url).get("reviewer_instructions") or "")
+    except Failure as exc:
+        print(f"::warning::the standards catalog could not be read ({exc}); reviewing without it")
+        return ""
+
+
+def comment(gh: GitHub, number: int, text: str) -> None:
+    gh.post(f"issues/{number}/comments", {"body": text})
+
+
+def run() -> int:
+    repository = env("GITHUB_REPOSITORY")
+    name = repository.split("/", 1)[-1]
+    number = int(env("PR_NUMBER"))
+    gh = GitHub(env("GITHUB_API_URL", "https://api.github.com"), env("GITHUB_TOKEN"), repository)
+    pr = gh.get(f"pulls/{number}")
+    kind = classify(pr, repository)
+    if kind is None:
+        print("Not an agent or promote pull request: not reviewed.")
+        return 0
+    if not env("API_KEY"):
+        print("::notice::No reviewer API key (REVIEWER_API_KEY): not reviewed.")
+        return 0
+    api = Api(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+    head = pr["head"]["sha"]
+
+    def skipped(reason: str) -> int:
+        comment(gh, number, f"Review skipped: {reason}.")
+        api.record({"repository": name, "pull_request": number, "kind": kind,
+                    "outcome": "skipped", "reason": reason[:500]})
+        print(f"Skipped: {reason}.")
+        return 0
+
+    last = api.last_commit(name, number)
+    if last == head:
+        print(f"{head[:7]} is already reviewed.")
+        return 0
+    pr_files = gh.pages(f"pulls/{number}/files")
+    files = pr_files
+    reviewed_from = None
+    if last and _SHA.match(last):
+        try:
+            compare = gh.get(f"compare/{last}...{head}")
+            if compare.get("status") == "ahead":
+                files = compare.get("files") or []
+                reviewed_from = last
+        except Failure:
+            pass  # the commit is gone (a force push): review it all
+
+    if kind == "promote":
+        reason = skip_reason(files)
+        if reason:
+            return skipped(reason)
+
+    models = json.loads(env("REVIEW_MODELS", "{}") or "{}")
+    prices = json.loads(env("REVIEW_MODEL_PRICES", "{}") or "{}")
+    model = models.get(kind)
+    if not model:
+        return skipped(f"no model is set for {kind} reviews (REVIEW_MODELS)")
+    if model not in prices:
+        return skipped(f"no price is set for {model} (REVIEW_MODEL_PRICES)")
+    if not env("ANTHROPIC_API_KEY"):
+        return skipped("no model key (REVIEWER_ANTHROPIC_API_KEY)")
+    price = prices[model]
+    max_output = int(env("REVIEW_MAX_OUTPUT_TOKENS", "4096"))
+    workspace = Path(env("WORKSPACE", "."))
+
+    def read_file(path: str) -> str | None:
+        p = workspace / path
+        try:
+            return p.read_text() if p.is_file() else None
+        except (UnicodeDecodeError, OSError):
+            return None
+
+    context = build_context(
+        kind=kind,
+        standards=standards_text(env("CATALOG_URL", "https://api.kaianolevine.com/v1/standards/catalog")),
+        file_map=file_map(workspace), files=files, read_file=read_file,
+        body=pr.get("body") or "", max_chars=int(env("REVIEW_MAX_CONTEXT_CHARS", "300000")),
+    )
+    estimate = estimate_cost(*context.chars, max_output, price)
+    spent = float(api.spend().get("cost_usd") or 0)
+    reason = cap_reason(kind, estimate, env_float("REVIEW_BUDGET_PER_REVIEW_USD"),
+                        env_float("REVIEW_BUDGET_MONTHLY_USD"), spent)
+    if reason:
+        return skipped(reason)
+
+    try:
+        response = call_model(key=env("ANTHROPIC_API_KEY"), model=model, context=context,
+                              max_output=max_output)
+        review = review_input(response)
+    except Failure as exc:
+        skipped(f"the model call failed: {exc}")
+        return 1
+    cost = usage_cost(response.get("usage") or {}, price)
+
+    allowed = {s.strip().upper() for s in env("REVIEW_SEVERITIES", ",".join(SEVERITIES)).split(",") if s.strip()}
+    lines = {f["filename"]: right_lines(f.get("patch") or "") for f in pr_files}
+    body, comments = compose(review, kind=kind, allowed=allowed, lines=lines,
+                             failing=failing_checks(gh, head, env("OWN_CHECK", "review")),
+                             reviewed_from=reviewed_from)
+    gh.post(f"pulls/{number}/reviews",
+            {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
+    findings = review.get("findings") or []
+    api.record({"repository": name, "pull_request": number, "kind": kind, "outcome": "reviewed",
+                "cost_usd": round(cost, 6), "findings": count(findings), "last_commit": head})
+    print(f"Reviewed {kind} #{number} at {head[:7]} with {model}: {len(findings)} finding(s), ${cost:.4f}.")
+    return 0
+
+
+# ── estimate (the dry-run) ────────────────────────────────────────────────
+
+
+def estimate(args: argparse.Namespace) -> int:
+    models = json.loads(args.models)
+    prices = json.loads(args.prices)
+    token = env("GITHUB_TOKEN")
+    standards = standards_text(args.catalog_url)
+    totals: dict[str, list[float]] = {"agent": [], "promote": []}
+    skipped = 0
+    for ref in args.pull_requests:
+        repository, _, number = ref.partition("#")
+        gh = GitHub(args.github_api, token, repository)
+        pr = gh.get(f"pulls/{number}")
+        files = gh.pages(f"pulls/{number}/files", limit=3)
+        kind = classify(pr, repository, merged=pr.get("state") == "closed")
+        if kind is None:
+            print(f"{ref}: not reviewed (neither agent nor promote)")
+            continue
+        if kind == "promote" and (why := skip_reason(files)):
+            skipped += 1
+            print(f"{ref}: promote, skipped free: {why}")
+            continue
+        sha = pr["head"]["sha"]
+        tree = gh.get(f"git/trees/{sha}?recursive=1")
+        paths = [t["path"] for t in tree.get("tree", []) if t.get("type") == "blob"]
+
+        def read_file(path: str, repository: str = repository, sha: str = sha) -> str | None:
+            try:
+                return text_get(f"https://raw.githubusercontent.com/{repository}/{sha}/{urllib.parse.quote(path)}")
+            except Failure:
+                return None
+
+        context = build_context(kind=kind, standards=standards, file_map=paths, files=files,
+                                read_file=read_file, body=pr.get("body") or "",
+                                max_chars=args.max_context_chars)
+        cost = estimate_cost(*context.chars, args.output_tokens, prices[models[kind]])
+        totals[kind].append(cost)
+        prefix, rest = context.chars
+        print(f"{ref}: {kind}, {models[kind]}, ~{tokens(prefix)} prefix + ~{tokens(rest)} "
+              f"input tokens, up to ${cost:.4f}")
+    print()
+    for kind, costs in totals.items():
+        if costs:
+            print(f"{kind}: {len(costs)} reviewed, mean up to ${sum(costs) / len(costs):.4f}, "
+                  f"max ${max(costs):.4f}")
+    print(f"promote: {skipped} skipped free")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("run", help="review the pull request the environment names")
+    est = sub.add_parser("estimate", help="the dry-run: estimate reviews, call nothing paid")
+    est.add_argument("pull_requests", nargs="+", metavar="OWNER/REPO#N")
+    est.add_argument("--models", required=True, help='{"promote": model, "agent": model}')
+    est.add_argument("--prices", required=True, help="{model: {input, output, cache_write, cache_read}}")
+    est.add_argument("--output-tokens", type=int, required=True)
+    est.add_argument("--max-context-chars", type=int, required=True)
+    est.add_argument("--catalog-url", default="https://api.kaianolevine.com/v1/standards/catalog")
+    est.add_argument("--github-api", default="https://api.github.com")
+    args = parser.parse_args(argv)
+    try:
+        return run() if args.command == "run" else estimate(args)
+    except Failure as exc:
+        print(f"::error::{exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,107 @@
+# The pull request reviewer (ecosystem-standards ADR-0019): one capped
+# model call per review of an agent pull request (a draft into dev from an
+# agent/ branch) or a promote pull request (dev into main), posted as one
+# GitHub review. Others are not reviewed. pipeline.yml calls it on a pull
+# request's run; scripts/review.py is the review (README, "The pull request
+# reviewer").
+#
+# Advisory only. It posts comments and blocks nothing: it is not a required
+# check, and the job continues on error, so a failed review leaves the pull
+# request's checks as they were. Agent pull requests stay drafts and
+# promotes are never held.
+#
+# What it reads, all the organization's, synced from Doppler:
+#   secrets   REVIEWER_API_KEY (records runs and reads the month's spend and
+#             the last reviewed commit, as the reviewer machine),
+#             REVIEWER_ANTHROPIC_API_KEY (the reviewer's own workspace)
+#   variables REVIEW_MODELS, REVIEW_MODEL_PRICES,
+#             REVIEW_BUDGET_PER_REVIEW_USD, REVIEW_BUDGET_MONTHLY_USD
+# A caller without the API key is not reviewed and nothing is recorded. A
+# review skipped for its budget, its model or its key is commented on and
+# recorded.
+#
+# The script is this repository's, at this workflow's commit, through the
+# fleet-scripts action: the run's own checkout is the caller's.
+
+name: review
+
+on:
+  workflow_call:
+    inputs:
+      severities:
+        description: "The severities the review posts, comma-separated: the repository's strictness. Findings of every severity are still counted in the record."
+        type: string
+        default: "ERROR,WARN,INFO"
+      max-context-chars:
+        description: "The cap on the diff and the changed files sent to the model, in characters."
+        type: number
+        default: 300000
+      max-output-tokens:
+        description: "The model's output limit, in tokens; the cost estimate takes the review at this limit."
+        type: number
+        default: 4096
+      api-url:
+        description: "The API that records review runs. The reviewer's key is production's."
+        type: string
+        default: "https://api.kaianolevine.com"
+    secrets:
+      api-key:
+        description: "REVIEWER_API_KEY."
+        required: false
+      anthropic-api-key:
+        description: "REVIEWER_ANTHROPIC_API_KEY."
+        required: false
+
+permissions: {}
+
+jobs:
+  review:
+    name: review
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev') ||
+       (github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.head.ref, 'agent/') &&
+        github.event.pull_request.draft))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    # One review of a pull request at a time; a later push waits and is
+    # reviewed from the commit the earlier run recorded.
+    concurrency:
+      group: review-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    # Read the caller's code, post the review and comments, read the head
+    # commit's statuses. Check runs are read with what the token allows; when
+    # it cannot, the review says the failing checks were not readable.
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - id: fleet
+        uses: $/.github/actions/fleet-scripts
+
+      - name: Review the pull request
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          WORKSPACE: ${{ github.workspace }}
+          API_URL: ${{ inputs.api-url }}
+          API_KEY: ${{ secrets.api-key }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+          REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
+          REVIEW_MODEL_PRICES: ${{ vars.REVIEW_MODEL_PRICES }}
+          REVIEW_BUDGET_PER_REVIEW_USD: ${{ vars.REVIEW_BUDGET_PER_REVIEW_USD }}
+          REVIEW_BUDGET_MONTHLY_USD: ${{ vars.REVIEW_BUDGET_MONTHLY_USD }}
+          REVIEW_SEVERITIES: ${{ inputs.severities }}
+          REVIEW_MAX_CONTEXT_CHARS: ${{ inputs.max-context-chars }}
+          REVIEW_MAX_OUTPUT_TOKENS: ${{ inputs.max-output-tokens }}
+          OWN_CHECK: review
+        run: python3 "${FLEET_DIR}/scripts/review.py" run

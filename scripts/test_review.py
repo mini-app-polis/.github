@@ -1,0 +1,326 @@
+"""Unit tests for scripts/review.py. No network: every request is replaced.
+
+Run by the self-test, and by hand:
+
+    python3 scripts/test_review.py
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import review  # noqa: E402
+
+REPO = "mini-app-polis/watcher-cog"
+HEAD = "b" * 40
+LAST = "a" * 40
+PRICE = {"input": 2.0, "output": 10.0, "cache_write": 2.5, "cache_read": 0.1}
+
+
+def pr(base: str, head: str, *, draft: bool = False, repo: str = REPO, body: str = "") -> dict:
+    return {
+        "number": 7,
+        "draft": draft,
+        "body": body,
+        "base": {"ref": base},
+        "head": {"ref": head, "sha": HEAD, "repo": {"full_name": repo}},
+    }
+
+
+def changed(name: str, patch: str = "@@ -1 +1 @@\n-a\n+b") -> dict:
+    return {"filename": name, "status": "modified", "patch": patch}
+
+
+class Classify(unittest.TestCase):
+    def test_promote_and_agent_pull_requests_are_reviewed(self) -> None:
+        self.assertEqual(review.classify(pr("main", "dev"), REPO), "promote")
+        self.assertEqual(review.classify(pr("dev", "agent/mini-1-abc", draft=True), REPO), "agent")
+
+    def test_a_merged_agent_pull_request_is_one_for_the_dry_run(self) -> None:
+        self.assertIsNone(review.classify(pr("dev", "agent/x"), REPO))
+        self.assertEqual(review.classify(pr("dev", "agent/x"), REPO, merged=True), "agent")
+
+    def test_others_are_not(self) -> None:
+        for case in (
+            pr("dev", "feature"),
+            pr("dev", "agent/x", draft=False),
+            pr("main", "dev", repo="someone/fork"),
+            pr("main", "release"),
+        ):
+            with self.subTest(case=case["head"]["ref"]):
+                self.assertIsNone(review.classify(case, REPO))
+
+
+class FreeFilter(unittest.TestCase):
+    def test_lockfiles_generated_and_release_files_are_skipped(self) -> None:
+        files = [changed("uv.lock"), changed("facts.json"), changed("CHANGELOG.md"), changed("web/pnpm-lock.yaml")]
+        self.assertIsNotNone(review.skip_reason(files))
+
+    def test_documentation_is_skipped(self) -> None:
+        self.assertIsNotNone(review.skip_reason([changed("README.md"), changed("docs/decisions/ADR-0001.md")]))
+
+    def test_a_dependency_bump_in_a_manifest_is_skipped(self) -> None:
+        patch = (
+            '@@ -8,3 +8,3 @@\n dependencies = [\n-  "miniapppolis-common-utils>=9.18.1,<10",\n'
+            '+  "miniapppolis-common-utils>=9.18.2,<10",\n ]'
+        )
+        self.assertIsNotNone(review.skip_reason([changed("pyproject.toml", patch), changed("uv.lock")]))
+        npm = '@@ -3 +3 @@\n-    "astro": "^5.1.0",\n+    "astro": "^5.2.0",'
+        self.assertIsNotNone(review.skip_reason([changed("package.json", npm)]))
+        version = '@@ -2 +2 @@\n-version = "1.2.3"\n+version = "1.2.4"'
+        self.assertIsNotNone(review.skip_reason([changed("pyproject.toml", version)]))
+
+    def test_code_is_reviewed(self) -> None:
+        self.assertIsNone(review.skip_reason([changed("uv.lock"), changed("src/app/main.py")]))
+
+    def test_a_manifest_change_beyond_dependencies_is_reviewed(self) -> None:
+        patch = '@@ -20 +20,2 @@\n [tool.pytest.ini_options]\n+addopts = "-x"'
+        self.assertIsNone(review.skip_reason([changed("pyproject.toml", patch)]))
+
+    def test_a_manifest_without_a_text_diff_is_reviewed(self) -> None:
+        self.assertIsNone(review.skip_reason([{"filename": "package.json", "status": "modified"}]))
+
+
+class DiffLines(unittest.TestCase):
+    def test_added_and_context_lines_take_comments(self) -> None:
+        patch = "@@ -10,4 +10,5 @@\n keep\n-old\n+new\n+added\n keep2\n@@ -40 +41 @@\n+far"
+        self.assertEqual(review.right_lines(patch), {10, 11, 12, 13, 41})
+
+
+class Task(unittest.TestCase):
+    def test_the_headings_agent_pull_requests_carry(self) -> None:
+        body = "Opened by the agent.\n\n### Done when\n\nIt works.\n\n### Constraints\n\nNone here.\n\n### The agent's summary\n\nDid it."
+        self.assertEqual(review.task_sections(body), {"Done when": "It works.", "Constraints": "None here."})
+        self.assertEqual(review.task_sections(""), {"Done when": "", "Constraints": ""})
+
+
+class Cost(unittest.TestCase):
+    def test_estimate_is_the_cached_prefix_the_rest_and_the_output_limit(self) -> None:
+        # 4000 chars = 1000 tokens each side; 1000 output tokens.
+        self.assertAlmostEqual(review.estimate_cost(4000, 4000, 1000, PRICE), (2500 + 2000 + 10000) / 1e6)
+
+    def test_usage_cost(self) -> None:
+        usage = {"input_tokens": 1000, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 1000, "output_tokens": 100}
+        self.assertAlmostEqual(review.usage_cost(usage, PRICE), (2000 + 2500 + 100 + 1000) / 1e6)
+
+    def test_a_zero_budget_skips_every_review(self) -> None:
+        self.assertIn("budget is 0", review.cap_reason("agent", 0.01, 0, 20, 0))
+        self.assertIn("budget is 0", review.cap_reason("promote", 0.01, 0.5, 0, 0))
+
+    def test_over_the_per_review_cap(self) -> None:
+        self.assertIn("per-review cap", review.cap_reason("promote", 0.6, 0.5, 20, 0))
+
+    def test_promotes_stop_one_review_short_and_agents_still_run(self) -> None:
+        self.assertIsNone(review.cap_reason("promote", 0.1, 0.5, 20, 19.0))
+        self.assertIn("monthly cap", review.cap_reason("promote", 0.1, 0.5, 20, 19.5))
+        self.assertIsNone(review.cap_reason("agent", 0.1, 0.5, 20, 19.5))
+        self.assertIn("monthly cap", review.cap_reason("agent", 0.1, 0.5, 20, 19.95))
+
+
+class Compose(unittest.TestCase):
+    review_input = {
+        "summary": "Adds a retry.",
+        "objective": {"verdict": "met", "notes": "Every item done."},
+        "walkthrough": [{"path": "src/a.py", "summary": "retry | loop"}],
+        "findings": [
+            {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "CODE-001", "message": "Name it.", "suggestion": "retries = 3"},
+            {"path": "src/a.py", "line": 14, "start_line": 12, "severity": "ERROR", "rule": "general", "message": "Leaks."},
+            {"path": "src/a.py", "line": 99, "severity": "ERROR", "rule": "general", "message": "Not in the diff."},
+            {"path": "src/a.py", "line": 12, "severity": "INFO", "rule": "general", "message": "Filtered."},
+        ],
+    }
+
+    def compose(self, **kw):
+        defaults = dict(kind="agent", allowed={"ERROR", "WARN"}, lines={"src/a.py": {12, 13, 14}}, failing=["unit"], reviewed_from=None)
+        defaults.update(kw)
+        return review.compose(self.review_input, **defaults)
+
+    def test_inline_comments_with_severity_rule_and_suggestion(self) -> None:
+        body, comments = self.compose()
+        self.assertEqual(len(comments), 2)
+        self.assertEqual(comments[0]["line"], 12)
+        self.assertIn("**WARN** · CODE-001", comments[0]["body"])
+        self.assertIn("```suggestion\nretries = 3\n```", comments[0]["body"])
+        self.assertEqual((comments[1]["start_line"], comments[1]["line"]), (12, 14))
+        self.assertIn("Not in the diff.", body)
+        self.assertNotIn("Filtered.", body + json.dumps(comments))
+
+    def test_the_summary_carries_task_checks_and_walkthrough(self) -> None:
+        body, _ = self.compose(reviewed_from=LAST)
+        self.assertIn("**Task:** met. Every item done.", body)
+        self.assertIn("**Failing checks:**\n- unit", body)
+        self.assertIn("| `src/a.py` | retry / loop |", body)
+        self.assertIn("Reviewed from `aaaaaaa`", body)
+        self.assertIn("blocks nothing", body)
+
+    def test_unreadable_checks_say_so_and_promotes_carry_no_task(self) -> None:
+        body, _ = self.compose(kind="promote", failing=None)
+        self.assertIn("not readable", body)
+        self.assertNotIn("**Task:**", body)
+
+    def test_findings_are_counted_by_severity(self) -> None:
+        self.assertEqual(review.count(self.review_input["findings"]), {"error": 2, "warn": 1, "info": 1})
+
+
+class Run(unittest.TestCase):
+    """The run end to end, with GitHub, the API and the model replaced."""
+
+    def setUp(self) -> None:
+        self.env = {
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_TOKEN": "t",
+            "PR_NUMBER": "7",
+            "API_KEY": "k",
+            "API_URL": "https://api.test",
+            "ANTHROPIC_API_KEY": "m",
+            "REVIEW_MODELS": json.dumps({"promote": "small", "agent": "large"}),
+            "REVIEW_MODEL_PRICES": json.dumps({"small": PRICE, "large": PRICE}),
+            "REVIEW_BUDGET_PER_REVIEW_USD": "0.5",
+            "REVIEW_BUDGET_MONTHLY_USD": "20",
+            "REVIEW_MAX_OUTPUT_TOKENS": "2000",
+            "REVIEW_MAX_CONTEXT_CHARS": "100000",
+            "WORKSPACE": "/nonexistent",
+        }
+        self.calls: list[tuple[str, str, object]] = []
+        self.pr = pr("main", "dev")
+        self.files = [changed("src/a.py", "@@ -1,2 +1,3 @@\n a\n+b\n c")]
+        self.last = None
+        self.spent = 0.0
+
+    def fake_http(self, method, url, *, headers=None, body=None, timeout=60):
+        self.calls.append((method, url, body))
+        if url.endswith("/pulls/7"):
+            return self.pr
+        if "/pulls/7/files" in url:
+            return self.files
+        if "last-reviewed-commit" in url:
+            return {"data": {"commit": self.last}}
+        if url.endswith("/v1/reviews/spend"):
+            return {"data": {"cost_usd": self.spent}}
+        if "standards/catalog" in url:
+            return {"reviewer_instructions": "# Rules\n"}
+        if "/compare/" in url:
+            return {"status": "ahead", "files": self.files}
+        if "check-runs" in url:
+            return {"check_runs": [{"name": "unit", "conclusion": "failure"}, {"name": "pipeline / review", "conclusion": "failure"}]}
+        if url.endswith("/status"):
+            return {"statuses": []}
+        if urlparse(url).hostname == "api.anthropic.com":
+            return {
+                "content": [{"type": "tool_use", "name": "post_review", "input": {
+                    "summary": "Fine.", "walkthrough": [],
+                    "findings": [{"path": "src/a.py", "line": 2, "severity": "WARN", "rule": "general", "message": "Hm."}]}}],
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+            }
+        return {}
+
+    def go(self) -> int:
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+             mock.patch.object(review, "http", self.fake_http), \
+             mock.patch.object(review, "file_map", lambda w: ["src/a.py"]), \
+             redirect_stdout(io.StringIO()):
+            return review.main(["run"])
+
+    def posted(self, path_end: str) -> list[object]:
+        return [b for m, u, b in self.calls if m == "POST" and u.endswith(path_end)]
+
+    def test_a_promote_is_reviewed_and_recorded(self) -> None:
+        self.assertEqual(self.go(), 0)
+        reviews = self.posted("/pulls/7/reviews")
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["event"], "COMMENT")
+        self.assertEqual(reviews[0]["comments"][0]["line"], 2)
+        self.assertIn("- unit", reviews[0]["body"])
+        self.assertNotIn("pipeline / review", reviews[0]["body"])
+        model_call = [b for m, u, b in self.calls if "anthropic" in u][0]
+        self.assertEqual(model_call["model"], "small")
+        self.assertEqual(model_call["system"][0]["cache_control"], {"type": "ephemeral"})
+        record = self.posted("/v1/reviews/runs")[0]
+        self.assertEqual(record["outcome"], "reviewed")
+        self.assertEqual(record["last_commit"], HEAD)
+        self.assertEqual(record["findings"], {"error": 0, "warn": 1, "info": 0})
+        self.assertAlmostEqual(record["cost_usd"], (100 * 2 + 50 * 10) / 1e6)
+
+    def test_an_agent_pull_request_uses_the_agent_model_and_its_task(self) -> None:
+        self.pr = pr("dev", "agent/x", draft=True, body="### Done when\n\nShip it.\n\n### Constraints\n\nSmall.")
+        self.assertEqual(self.go(), 0)
+        model_call = [b for m, u, b in self.calls if "anthropic" in u][0]
+        self.assertEqual(model_call["model"], "large")
+        self.assertIn("Ship it.", model_call["messages"][0]["content"])
+
+    def test_a_dependency_only_promote_is_skipped_with_a_note_and_no_model_call(self) -> None:
+        self.files = [changed("uv.lock"), changed("facts.json")]
+        self.assertEqual(self.go(), 0)
+        self.assertFalse([u for _, u, _ in self.calls if "anthropic" in u])
+        self.assertIn("Review skipped", self.posted("/issues/7/comments")[0]["body"])
+        self.assertEqual(self.posted("/v1/reviews/runs")[0]["outcome"], "skipped")
+
+    def test_a_zero_budget_skips_with_a_comment_and_a_record(self) -> None:
+        self.env["REVIEW_BUDGET_PER_REVIEW_USD"] = "0"
+        self.assertEqual(self.go(), 0)
+        self.assertFalse([u for _, u, _ in self.calls if "anthropic" in u])
+        self.assertIn("budget is 0", self.posted("/issues/7/comments")[0]["body"])
+        record = self.posted("/v1/reviews/runs")[0]
+        self.assertEqual((record["outcome"], record["kind"]), ("skipped", "promote"))
+        self.assertNotIn("cost_usd", record)
+
+    def test_a_new_push_is_reviewed_from_the_last_commit(self) -> None:
+        self.last = LAST
+        self.assertEqual(self.go(), 0)
+        self.assertTrue([u for _, u, _ in self.calls if u.endswith(f"/compare/{LAST}...{HEAD}")])
+        self.assertIn("Reviewed from `aaaaaaa`", self.posted("/pulls/7/reviews")[0]["body"])
+
+    def test_a_head_already_reviewed_is_left_alone(self) -> None:
+        self.last = HEAD
+        self.assertEqual(self.go(), 0)
+        self.assertFalse(self.posted("/pulls/7/reviews") or self.posted("/v1/reviews/runs"))
+
+    def test_other_pull_requests_and_a_missing_key_do_nothing(self) -> None:
+        self.pr = pr("dev", "feature")
+        self.assertEqual(self.go(), 0)
+        self.assertFalse([c for c in self.calls if c[0] == "POST"])
+        self.pr = pr("main", "dev")
+        self.env["API_KEY"] = ""
+        self.calls.clear()
+        self.assertEqual(self.go(), 0)
+        self.assertFalse([c for c in self.calls if c[0] == "POST"])
+
+    def test_no_model_variable_skips_with_a_record(self) -> None:
+        self.env["REVIEW_MODELS"] = ""
+        self.assertEqual(self.go(), 0)
+        self.assertIn("no model is set", self.posted("/v1/reviews/runs")[0]["reason"])
+
+
+class UserAgent(unittest.TestCase):
+    def test_every_request_names_the_reviewer(self) -> None:
+        seen = []
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(request, timeout=None):
+            seen.append(request.get_header("User-agent"))
+            return Response(b"{}")
+
+        with mock.patch.object(review.urllib.request, "urlopen", fake_urlopen):
+            review.http("GET", "https://api.example.test/v1/x")
+            review.text_get("https://api.example.test/v1/y")
+        self.assertEqual(seen, [review.USER_AGENT, review.USER_AGENT])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
