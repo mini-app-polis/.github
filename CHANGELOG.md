@@ -1,3 +1,15 @@
+# [3.54.0](https://github.com/mini-app-polis/.github/compare/v3.53.0...v3.54.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **review:** name the reviewer in its User-Agent so the API's edge accepts it ([172b8ea](https://github.com/mini-app-polis/.github/commit/172b8ead0710bcdb4af2dfc3af8522ad767572a1))
+
+
+### Features
+
+* **review:** review agent and promote pull requests with one capped model call ([a832470](https://github.com/mini-app-polis/.github/commit/a8324707420913d04e5aa7fc81f482176a231158))
+
 # [3.53.0](https://github.com/mini-app-polis/.github/compare/v3.52.0...v3.53.0) (2026-12-14)
 
 
