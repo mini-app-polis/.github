@@ -1,3 +1,10 @@
+# [3.53.0](https://github.com/mini-app-polis/.github/compare/v3.52.0...v3.53.0) (2026-12-14)
+
+
+### Features
+
+* **agent:** carry the task's Done when and Constraints in agent pull request bodies ([bc5e8d8](https://github.com/mini-app-polis/.github/commit/bc5e8d8a97594f955348d3e26a1aa6a67cfa5586))
+
 # [3.52.0](https://github.com/mini-app-polis/.github/compare/v3.51.2...v3.52.0) (2026-12-12)
 
 
