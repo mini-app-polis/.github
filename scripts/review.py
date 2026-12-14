@@ -283,6 +283,24 @@ def right_lines(patch: str) -> set[int]:
     return out
 
 
+def numbered_patch(patch: str) -> str:
+    """The diff with each added and context line led by its line in the new
+    file, so a finding names a line a comment can sit on."""
+    out: list[str] = []
+    line = 0
+    for raw in (patch or "").splitlines():
+        hunk = _HUNK.match(raw)
+        if hunk:
+            line = int(hunk.group(1))
+            out.append(raw)
+        elif line and raw.startswith(("+", " ")):
+            out.append(f"{line:>5} {raw}")
+            line += 1
+        else:
+            out.append(f"{'':>5} {raw}")
+    return "\n".join(out)
+
+
 def task_sections(body: str) -> dict[str, str]:
     """The Done when and Constraints an agent pull request carries."""
     out: dict[str, str] = {}
@@ -385,9 +403,16 @@ REVIEW_TOOL = {
 
 INSTRUCTIONS = """You review one pull request against the coding standards below.
 Report only real problems in the changed lines, each on the line it concerns,
-with the rule it rests on (a rule ID from the standards, or "general"). Give a
-suggestion only when the fix is a small edit of those exact lines. Do not
-restate what the code does as a finding. Call post_review once.
+with the rule it rests on (a rule ID from the standards, or "general"). Do not
+restate what the code does as a finding.
+
+Each line of the diff is led by its line number in the new file: use those
+numbers for line and start_line. Give a suggestion for every finding whose fix
+is an edit of the lines it covers. The suggestion replaces lines start_line to
+line (or line alone) whole, so write every one of those lines as it should
+read, with the file's indentation, and nothing else: no diff markers, no line
+numbers, no fences. Leave the suggestion out only when the fix lies outside
+those lines or needs a decision. Call post_review once.
 """
 
 
@@ -421,7 +446,7 @@ def build_context(*, kind: str, standards: str, file_map: list[str],
         )
     parts.append("# Diff\n")
     for f in files:
-        parts.append(f"## {f['filename']} ({f.get('status')})\n```diff\n{f.get('patch') or '(no text diff)'}\n```")
+        parts.append(f"## {f['filename']} ({f.get('status')})\n```diff\n{numbered_patch(f['patch']) if f.get('patch') else '(no text diff)'}\n```")
     used = sum(len(p) for p in parts)
     shown: list[str] = []
     for f in files:
@@ -559,10 +584,15 @@ def file_map(workspace: Path) -> list[str]:
 
 def standards_text(url: str) -> str:
     try:
-        return str(http("GET", url).get("reviewer_instructions") or "")
+        response = http("GET", url)
     except Failure as exc:
         print(f"::warning::the standards catalog could not be read ({exc}); reviewing without it")
         return ""
+    catalog = response.get("data", response) if isinstance(response, dict) else {}
+    text = str((catalog or {}).get("reviewer_instructions") or "")
+    if not text:
+        print("::warning::the standards catalog has no reviewer instructions; reviewing without them")
+    return text
 
 
 def comment(gh: GitHub, number: int, text: str) -> None:
