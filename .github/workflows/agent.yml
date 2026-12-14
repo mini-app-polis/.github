@@ -16,7 +16,8 @@
 # happened, then mint the agent App's token, push `agent/<task>-<run>`, and
 # open the pull request: a **draft**, based on the branch the run started
 # on. automerge.yml skips drafts, so what an agent wrote is merged only by a
-# person.
+# person. Its body carries the task's Done when and Constraints under fixed
+# headings, so a reviewer reads the change against the same objective.
 #
 # **This repository** has only `main`, and is its own caller: the
 # workflow_dispatch trigger below starts it here, on `main`. The agent still
@@ -681,6 +682,7 @@ jobs:
           SUBJECT: ${{ steps.decide.outputs.subject }}
           COST: ${{ steps.settle.outputs.cost }}
           OUTCOME: ${{ steps.settle.outputs.outcome }}
+          TASK: ${{ inputs.task }}
         run: |
           set -euo pipefail
           bot="${APP_SLUG}[bot]"
@@ -696,10 +698,22 @@ jobs:
             echo "Pushed ${BRANCH}; no pull request: the change fails CI's test stage."
             exit 0
           fi
+          # The task's one-line template fields, as the reviewer reads them.
+          field() { printf '%s\n' "$TASK" | sed -n "/^$1:/{s/^$1:[[:space:]]*//p;q;}"; }
+          done_when=$(field "Done when")
+          constraints=$(field "Constraints")
           {
             echo "Opened by the agent for ${TASK_ID} (agent run \`${RUN_ID}\`), cost \$${COST:-unknown}."
             echo
             echo "A draft: review it and merge it into \`${BASE}\`. The task closes when a comment on it starting \`Landed:\` confirms green CI on ${BASE}. The agent's own account below is not proof the work is done."
+            echo
+            echo "### Done when"
+            echo
+            printf '%s\n' "${done_when:-Not stated}"
+            echo
+            echo "### Constraints"
+            echo
+            printf '%s\n' "${constraints:-None}"
             echo
             echo "### The agent's summary"
             echo
