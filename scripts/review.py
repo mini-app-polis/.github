@@ -19,6 +19,18 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       past a cap is skipped with a comment, and every run is recorded
       through the API. Advisory only: it posts comments and blocks nothing.
 
+  command-gate
+      review-command.yml's first step, for a comment by the owner that
+      mentions the reviewer on a pull request. On an agent or promote pull
+      request it checks the per-command and monthly caps, the command model
+      and the key, and writes run=true with the model and budget to
+      GITHUB_OUTPUT; a command it cannot run is skipped with a comment and a
+      record. On any other pull request it does nothing.
+
+  command-record
+      review-command.yml's last step: records the command run through the
+      API, with the cost Claude Code reported in its execution file.
+
   estimate OWNER/REPO#N [...] --models JSON --prices JSON [--output-tokens N]
       The dry-run: for each pull request named, the kind, whether the free
       filter skips it, and the estimated tokens and cost of its review, from
@@ -28,10 +40,12 @@ Every value that sets what a review costs comes from outside the code:
 models, prices and caps from the organization's variables, which Doppler
 syncs, read through the environment.
 
-  REVIEW_MODELS            {"promote": model, "agent": model}
+  REVIEW_MODELS            {"promote": model, "agent": model,
+                            "command": model}
   REVIEW_MODEL_PRICES      {model: {"input", "output", "cache_write",
                             "cache_read"}}, USD per million tokens
   REVIEW_BUDGET_PER_REVIEW_USD, REVIEW_BUDGET_MONTHLY_USD
+  REVIEW_BUDGET_PER_COMMAND_USD  the cap on one chat or command run
   REVIEW_SEVERITIES        which severities are posted (default all)
   REVIEW_MAX_CONTEXT_CHARS the size cap on the diff and files sent
   REVIEW_MAX_OUTPUT_TOKENS the model's output limit
@@ -658,6 +672,93 @@ def run() -> int:
 # ── estimate (the dry-run) ────────────────────────────────────────────────
 
 
+# ── chat and commands (review-command.yml) ───────────────────────────────
+
+
+def set_output(**values: str) -> None:
+    """Write step outputs for the workflow; printed when run by hand."""
+    path = env("GITHUB_OUTPUT")
+    lines = "".join(f"{key}={value}\n" for key, value in values.items())
+    if path:
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(lines)
+    else:
+        print(lines, end="")
+
+
+def command_gate() -> int:
+    """Whether the owner's command on this pull request may run, and on what."""
+    repository = env("GITHUB_REPOSITORY")
+    name = repository.split("/", 1)[-1]
+    number = int(env("PR_NUMBER"))
+    gh = GitHub(env("GITHUB_API_URL", "https://api.github.com"), env("GITHUB_TOKEN"), repository)
+    pr = gh.get(f"pulls/{number}")
+    # A command answers on an agent pull request whether or not it is still
+    # a draft.
+    if classify(pr, repository, merged=True) is None:
+        print("Not an agent or promote pull request: no command run.")
+        set_output(run="false")
+        return 0
+    if not env("API_KEY"):
+        print("::notice::No reviewer API key (REVIEWER_API_KEY): no command run.")
+        set_output(run="false")
+        return 0
+    api = Api(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+
+    def skipped(reason: str) -> int:
+        comment(gh, number, f"Command skipped: {reason}.")
+        api.record({"repository": name, "pull_request": number, "kind": "command",
+                    "outcome": "skipped", "reason": reason[:500]})
+        print(f"Skipped: {reason}.")
+        set_output(run="false")
+        return 0
+
+    per_command = env_float("REVIEW_BUDGET_PER_COMMAND_USD")
+    monthly = env_float("REVIEW_BUDGET_MONTHLY_USD")
+    if per_command <= 0 or monthly <= 0:
+        return skipped("the command budget is 0")
+    model = json.loads(env("REVIEW_MODELS", "{}") or "{}").get("command")
+    if not model:
+        return skipped("no model is set for commands (REVIEW_MODELS)")
+    if not env("ANTHROPIC_API_KEY"):
+        return skipped("no model key (REVIEWER_ANTHROPIC_API_KEY)")
+    spent = float(api.spend().get("cost_usd") or 0)
+    if spent + per_command > monthly:
+        return skipped(f"this month's review spend ${spent:.2f} is at the monthly cap ${monthly:.2f}")
+    set_output(run="true", model=model, budget=f"{per_command:.2f}")
+    return 0
+
+
+def execution_cost(path: str) -> float | None:
+    """The total cost Claude Code reported in its execution file, if any."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    events = data if isinstance(data, list) else [data]
+    for event in reversed(events):
+        if isinstance(event, dict) and event.get("type") == "result":
+            cost = event.get("total_cost_usd")
+            return float(cost) if isinstance(cost, (int, float)) else None
+    return None
+
+
+def command_record() -> int:
+    """Record the command run. Its cost is Claude Code's own figure; when the
+    run reported none, its budget, the most it could have cost."""
+    repository = env("GITHUB_REPOSITORY")
+    number = int(env("PR_NUMBER"))
+    cost = execution_cost(env("EXECUTION_FILE"))
+    if cost is None:
+        cost = env_float("BUDGET")
+        print(f"::warning::the run reported no cost; recording its budget, ${cost:.2f}")
+    api = Api(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+    api.record({"repository": repository.split("/", 1)[-1], "pull_request": number,
+                "kind": "command", "outcome": "reviewed", "cost_usd": round(cost, 6)})
+    print(f"Recorded the command on #{number}: ${cost:.4f}.")
+    return 0
+
+
 def estimate(args: argparse.Namespace) -> int:
     models = json.loads(args.models)
     prices = json.loads(args.prices)
@@ -709,6 +810,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("run", help="review the pull request the environment names")
+    sub.add_parser("command-gate", help="whether the owner's command may run")
+    sub.add_parser("command-record", help="record a command run and its cost")
     est = sub.add_parser("estimate", help="the dry-run: estimate reviews, call nothing paid")
     est.add_argument("pull_requests", nargs="+", metavar="OWNER/REPO#N")
     est.add_argument("--models", required=True, help='{"promote": model, "agent": model}')
@@ -719,7 +822,13 @@ def main(argv: list[str] | None = None) -> int:
     est.add_argument("--github-api", default="https://api.github.com")
     args = parser.parse_args(argv)
     try:
-        return run() if args.command == "run" else estimate(args)
+        if args.command == "run":
+            return run()
+        if args.command == "command-gate":
+            return command_gate()
+        if args.command == "command-record":
+            return command_record()
+        return estimate(args)
     except Failure as exc:
         print(f"::error::{exc}")
         return 1

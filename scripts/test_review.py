@@ -11,6 +11,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -172,8 +173,8 @@ class Compose(unittest.TestCase):
         self.assertEqual(review.count(self.review_input["findings"]), {"error": 2, "warn": 1, "info": 1})
 
 
-class Run(unittest.TestCase):
-    """The run end to end, with GitHub, the API and the model replaced."""
+class Fakes(unittest.TestCase):
+    """GitHub, the API and the model, replaced."""
 
     def setUp(self) -> None:
         self.env = {
@@ -224,15 +225,19 @@ class Run(unittest.TestCase):
             }
         return {}
 
+    def posted(self, path_end: str) -> list[object]:
+        return [b for m, u, b in self.calls if m == "POST" and u.endswith(path_end)]
+
+
+class Run(Fakes):
+    """The run end to end."""
+
     def go(self) -> int:
         with mock.patch.dict(os.environ, self.env, clear=True), \
              mock.patch.object(review, "http", self.fake_http), \
              mock.patch.object(review, "file_map", lambda w: ["src/a.py"]), \
              redirect_stdout(io.StringIO()):
             return review.main(["run"])
-
-    def posted(self, path_end: str) -> list[object]:
-        return [b for m, u, b in self.calls if m == "POST" and u.endswith(path_end)]
 
     def test_a_promote_is_reviewed_and_recorded(self) -> None:
         self.assertEqual(self.go(), 0)
@@ -299,6 +304,71 @@ class Run(unittest.TestCase):
         self.env["REVIEW_MODELS"] = ""
         self.assertEqual(self.go(), 0)
         self.assertIn("no model is set", self.posted("/v1/reviews/runs")[0]["reason"])
+
+
+class Command(Fakes):
+    """The owner's chat and commands: the gate and the record."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env["REVIEW_MODELS"] = json.dumps({"promote": "small", "agent": "large", "command": "large"})
+        self.env["REVIEW_BUDGET_PER_COMMAND_USD"] = "1"
+        self.out = io.StringIO()
+
+    def gate(self) -> str:
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+             mock.patch.object(review, "http", self.fake_http), \
+             redirect_stdout(self.out):
+            self.assertEqual(review.main(["command-gate"]), 0)
+        return self.out.getvalue()
+
+    def test_an_owner_command_on_a_promote_may_run_with_its_model_and_budget(self) -> None:
+        out = self.gate()
+        self.assertIn("run=true", out)
+        self.assertIn("model=large", out)
+        self.assertIn("budget=1.00", out)
+        self.assertFalse([c for c in self.calls if c[0] == "POST"])
+
+    def test_a_command_on_an_agent_pull_request_ready_for_review_may_run(self) -> None:
+        self.pr = pr("dev", "agent/x", draft=False)
+        self.assertIn("run=true", self.gate())
+
+    def test_a_command_on_another_pull_request_does_nothing(self) -> None:
+        self.pr = pr("dev", "feature")
+        self.assertIn("run=false", self.gate())
+        self.assertFalse([c for c in self.calls if c[0] == "POST"])
+
+    def test_a_zero_command_budget_skips_with_a_comment_and_a_record(self) -> None:
+        self.env["REVIEW_BUDGET_PER_COMMAND_USD"] = "0"
+        self.assertIn("run=false", self.gate())
+        self.assertIn("Command skipped: the command budget is 0", self.posted("/issues/7/comments")[0]["body"])
+        record = self.posted("/v1/reviews/runs")[0]
+        self.assertEqual((record["kind"], record["outcome"]), ("command", "skipped"))
+
+    def test_the_monthly_cap_skips_a_command(self) -> None:
+        self.spent = 19.5
+        self.assertIn("run=false", self.gate())
+        self.assertIn("monthly cap", self.posted("/v1/reviews/runs")[0]["reason"])
+
+    def test_the_run_is_recorded_with_claude_codes_cost(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump([{"type": "system"}, {"type": "result", "total_cost_usd": 0.42}], f)
+        self.env.update({"EXECUTION_FILE": f.name, "BUDGET": "1.00"})
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+             mock.patch.object(review, "http", self.fake_http), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(review.main(["command-record"]), 0)
+        record = self.posted("/v1/reviews/runs")[0]
+        self.assertEqual((record["kind"], record["outcome"], record["cost_usd"]), ("command", "reviewed", 0.42))
+
+    def test_a_run_with_no_reported_cost_is_recorded_at_its_budget(self) -> None:
+        self.assertIsNone(review.execution_cost("/nonexistent.json"))
+        self.env.update({"EXECUTION_FILE": "/nonexistent.json", "BUDGET": "1.00"})
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+             mock.patch.object(review, "http", self.fake_http), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(review.main(["command-record"]), 0)
+        self.assertEqual(self.posted("/v1/reviews/runs")[0]["cost_usd"], 1.0)
 
 
 class UserAgent(unittest.TestCase):
