@@ -1,0 +1,125 @@
+# The reviewer's chat and commands (ecosystem-standards ADR-0019, section
+# 5): the owner's comment that starts a line with /reviewer on an agent pull
+# request (a draft into dev from an agent/ branch) or a promote pull request
+# (dev into main) runs anthropics/claude-code-action on that pull request,
+# to answer a question about the change, or to fix a finding, add docstrings
+# or tests, or resolve a merge conflict, committed to the pull request's own
+# branch. Comments by anyone else, and on other pull requests, do nothing.
+#
+# Paid only when used: nothing runs on a schedule or by itself. Each run is
+# capped at REVIEW_BUDGET_PER_COMMAND_USD (Claude Code stops at its own
+# estimate) and stops at the month's REVIEW_BUDGET_MONTHLY_USD, which the
+# reviews share; a command it cannot run is skipped with a comment and a
+# record. Every run is recorded through the API as a command run, with the
+# cost Claude Code reports. It blocks nothing and is not a required check.
+#
+# A repository answers commands once it has the thin caller below (README,
+# "Chat and commands"); this repository is its own caller.
+#
+#   name: review-command
+#   on:
+#     issue_comment:
+#       types: [created]
+#   permissions: {}
+#   jobs:
+#     command:
+#       uses: mini-app-polis/.github/.github/workflows/review-command.yml@v3
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#         issues: write
+#       secrets: inherit
+#
+# What it reads, all the organization's, synced from Doppler:
+#   secrets   REVIEWER_API_KEY, REVIEWER_ANTHROPIC_API_KEY
+#   variables REVIEW_OWNER_LOGIN (the one GitHub login whose comments
+#             count), REVIEW_MODELS ("command": the model),
+#             REVIEW_BUDGET_PER_COMMAND_USD, REVIEW_BUDGET_MONTHLY_USD
+
+name: review-command
+
+on:
+  # This repository's own caller. A comment from anyone triggers it, so the
+  # job runs only for the one login in REVIEW_OWNER_LOGIN, and only on this
+  # repository's own pull requests (command-gate checks the head is here).
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
+  workflow_call:
+    inputs:
+      api-url:
+        description: "The API that records command runs. The reviewer's key is production's."
+        type: string
+        default: "https://api.kaianolevine.com"
+    secrets:
+      REVIEWER_API_KEY:
+        required: false
+      REVIEWER_ANTHROPIC_API_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  command:
+    name: command
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      vars.REVIEW_OWNER_LOGIN != '' &&
+      github.event.comment.user.login == vars.REVIEW_OWNER_LOGIN &&
+      contains(github.event.comment.body, '/reviewer')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    concurrency:
+      group: review-command-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    # Commit to the pull request's branch, answer on it, and record the run.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - id: fleet
+        uses: $/.github/actions/fleet-scripts
+
+      - name: Check the pull request and the caps
+        id: gate
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          API_URL: ${{ inputs.api-url || 'https://api.kaianolevine.com' }}
+          API_KEY: ${{ secrets.REVIEWER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
+          REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
+          REVIEW_BUDGET_PER_COMMAND_USD: ${{ vars.REVIEW_BUDGET_PER_COMMAND_USD }}
+          REVIEW_BUDGET_MONTHLY_USD: ${{ vars.REVIEW_BUDGET_MONTHLY_USD }}
+        run: python3 "${FLEET_DIR}/scripts/review.py" command-gate
+
+      - if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Answer the command
+        id: claude
+        if: steps.gate.outputs.run == 'true'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          anthropic_api_key: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          trigger_phrase: /reviewer
+          claude_args: >-
+            --model ${{ steps.gate.outputs.model }}
+            --max-budget-usd ${{ steps.gate.outputs.budget }}
+
+      - name: Record the run
+        if: always() && steps.gate.outputs.run == 'true'
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          API_URL: ${{ inputs.api-url || 'https://api.kaianolevine.com' }}
+          API_KEY: ${{ secrets.REVIEWER_API_KEY }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          BUDGET: ${{ steps.gate.outputs.budget }}
+        run: python3 "${FLEET_DIR}/scripts/review.py" command-record

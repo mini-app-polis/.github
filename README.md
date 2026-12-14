@@ -2511,10 +2511,12 @@ All organization-level, synced from Doppler by infra:
 |---|---|---|
 | `REVIEWER_API_KEY` | secret | The reviewer machine's API key. Without it nothing is reviewed or recorded. |
 | `REVIEWER_ANTHROPIC_API_KEY` | secret | The reviewer's own Anthropic workspace, with its own spend limit. |
-| `REVIEW_MODELS` | variable | `{"promote": model, "agent": model}`: the small model for promotes, the stronger for agent pull requests. |
+| `REVIEW_MODELS` | variable | `{"promote": model, "agent": model, "command": model}`: the small model for promotes, the stronger for agent pull requests, and the one chat and commands run. |
 | `REVIEW_MODEL_PRICES` | variable | `{model: {"input", "output", "cache_write", "cache_read"}}`, USD per million tokens. A model without a price is not run. |
 | `REVIEW_BUDGET_PER_REVIEW_USD` | variable | The cap on one review's estimate. 0 skips every review. |
 | `REVIEW_BUDGET_MONTHLY_USD` | variable | The cap on the month's recorded spend. 0 skips every review. |
+| `REVIEW_BUDGET_PER_COMMAND_USD` | variable | The cap on one chat or command run. 0 skips every command. |
+| `REVIEW_OWNER_LOGIN` | variable | The one GitHub login whose `/reviewer` comments run commands. Unset runs none. |
 
 ### The dry-run
 
@@ -2529,6 +2531,53 @@ python3 scripts/review.py estimate mini-app-polis/watcher-cog#312 \
   --models "$REVIEW_MODELS" --prices "$REVIEW_MODEL_PRICES" \
   --output-tokens 4096 --max-context-chars 300000
 ```
+
+### Chat and commands
+
+`.github/workflows/review-command.yml` answers the owner on an agent or
+promote pull request. A comment by the login in `REVIEW_OWNER_LOGIN` that
+contains `/reviewer` runs `anthropics/claude-code-action` on that pull
+request, with the comment as the instruction:
+
+| Comment | What happens |
+|---|---|
+| `/reviewer why does this retry twice?` | Answers in a comment on the pull request. |
+| `/reviewer fix the CODE-007 finding in deploy.sh` | Fixes the finding and commits to the pull request's branch. |
+| `/reviewer add docstrings to the new functions` | Adds them and commits. |
+| `/reviewer add tests for the retry` | Adds tests and commits. |
+| `/reviewer resolve the merge conflict` | Merges the base branch in, resolves the conflict and commits. |
+
+Commits go only to the pull request's own branch, never to `main`.
+Comments by anyone else, and comments on other pull requests, do nothing.
+Nothing runs on a schedule: it costs only when used. Each run is capped at
+`REVIEW_BUDGET_PER_COMMAND_USD` (Claude Code stops at its own estimate),
+and stops at the month's `REVIEW_BUDGET_MONTHLY_USD`, which reviews and
+commands share; a command it cannot run is skipped with a comment. Every
+run is recorded through `POST /v1/reviews/runs` as kind `command`, with the
+cost Claude Code reports. It blocks nothing and is not a required check.
+
+A repository answers commands once it has this thin caller as
+`.github/workflows/review-command.yml`; this repository is its own caller:
+
+```yaml
+name: review-command
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  command:
+    uses: mini-app-polis/.github/.github/workflows/review-command.yml@v3
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    secrets: inherit
+```
+
+It reads `REVIEWER_API_KEY` and `REVIEWER_ANTHROPIC_API_KEY`, and the
+variables `REVIEW_OWNER_LOGIN`, `REVIEW_MODELS` (its `command` model),
+`REVIEW_BUDGET_PER_COMMAND_USD` and `REVIEW_BUDGET_MONTHLY_USD`.
 
 ## Fleet-wide re-locks
 
