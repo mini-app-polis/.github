@@ -173,9 +173,9 @@ on:
         type: string
         default: https://api.kaianolevine.com
       repair-budget-usd:
-        description: "The budget limit, in USD, for the one attempt to repair a change that fails CI's test stage."
+        description: "The budget limit, in USD, for the one attempt to repair a change that fails CI's test stage. Unset: the organization's AGENT_REPAIR_BUDGET_USD variable, else 0.50."
         type: string
-        default: "0.50"
+        default: ""
       postgres:
         description: >-
           Start a pgvector Postgres 16 on localhost:5432 and set
@@ -227,7 +227,7 @@ jobs:
       BUDGET: ${{ inputs.budget_usd }}
       DRY_RUN: ${{ inputs.dry_run }}
       API_URL: ${{ inputs.api-url || 'https://api.kaianolevine.com' }}
-      REPAIR_BUDGET: ${{ inputs.repair-budget-usd || '0.50' }}
+      REPAIR_BUDGET: ${{ inputs.repair-budget-usd || vars.AGENT_REPAIR_BUDGET_USD || '0.50' }}
       # The branch the run was started on: the checkout, and the pull
       # request's base.
       BASE: ${{ github.ref_name }}
