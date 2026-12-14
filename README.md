@@ -2516,6 +2516,7 @@ All organization-level, synced from Doppler by infra:
 | `REVIEW_BUDGET_PER_REVIEW_USD` | variable | The cap on one review's estimate. 0 skips every review. |
 | `REVIEW_BUDGET_MONTHLY_USD` | variable | The cap on the month's recorded spend. 0 skips every review. |
 | `REVIEW_BUDGET_PER_COMMAND_USD` | variable | The cap on one chat or command run. 0 skips every command. |
+| `REVIEW_BUDGET_PER_HARVEST_USD` | variable | The cap on one harvest's model calls. 0 groups nothing. |
 | `REVIEW_OWNER_LOGIN` | variable | The one GitHub login whose `/reviewer` comments run commands. Unset runs none. |
 
 ### The dry-run
@@ -2578,6 +2579,39 @@ jobs:
 It reads `REVIEWER_API_KEY` and `REVIEWER_ANTHROPIC_API_KEY`, and the
 variables `REVIEW_OWNER_LOGIN`, `REVIEW_MODELS` (its `command` model),
 `REVIEW_BUDGET_PER_COMMAND_USD` and `REVIEW_BUDGET_MONTHLY_USD`.
+
+### The harvest
+
+`.github/workflows/harvest.yml` grows the coding standards from review
+(ecosystem-standards ADR-0019, section 3). Once a month, and by hand,
+`scripts/harvest.py`:
+
+1. **Collects** from the organization's pull requests updated in the last
+   month: the reviewer's inline comments, with whether their thread was
+   resolved; the owner's own comments and replies; and the owner's replies
+   that start with `remember:`. It adds the notes in the coding standards'
+   `inbox/` and the titles in `rejected.md`.
+2. **Proposes** candidates: every `remember:` reply becomes one, in the
+   owner's words; the other points are grouped into candidates with one
+   model call per batch, phrased without naming any codebase. A candidate
+   matching a recorded rejection is dropped.
+3. **Opens one pull request** to ecosystem-standards (into `dev`, as the
+   promote App), adding the candidates to `coding-standards/general.yaml`
+   with the next `CODE-` IDs, each listed in the description with the
+   comments or notes it came from. Nothing becomes a rule until the owner
+   merges it; a rejected candidate is recorded in `rejected.md`.
+
+A run by hand is a dry-run unless `live` is set: no model call and nothing
+written, only the batches and their estimated cost. The monthly run is
+live, capped at `REVIEW_BUDGET_PER_HARVEST_USD` and the month's
+`REVIEW_BUDGET_MONTHLY_USD`; at 0 it groups nothing and proposes only the
+`remember:` replies. Its cost is recorded through `POST /v1/reviews/runs`
+as kind `harvest`. It reads `REVIEW_MODELS` (`harvest`) and
+`REVIEW_MODEL_PRICES` like the reviewer.
+
+A `remember:` reply writes nothing when it is made; the harvest reads it.
+Whether a suggestion was applied or dismissed is not read: GitHub records
+neither on the comment.
 
 ## Fleet-wide re-locks
 

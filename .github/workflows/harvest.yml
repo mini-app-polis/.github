@@ -1,0 +1,139 @@
+# The coding standards harvest (ecosystem-standards ADR-0019, section 3):
+# once a month, and by hand, scripts/harvest.py reads the organization's pull
+# request review threads (the reviewer's comments and whether their thread
+# was resolved, the owner's own comments and replies, and the owner's
+# replies that start with "remember:") and the notes in the coding
+# standards' inbox, groups recurring points into candidate rules with one
+# model call per batch, drops candidates matching a recorded rejection, and
+# opens one pull request to ecosystem-standards with them. It never merges
+# anything and never writes a rule outside that pull request.
+#
+# A run by hand is a dry-run unless `live` is set: no model call and nothing
+# written, only the batches and their estimated cost. The monthly run is
+# live, capped at REVIEW_BUDGET_PER_HARVEST_USD and the month's
+# REVIEW_BUDGET_MONTHLY_USD; at 0 it groups nothing and proposes only the
+# remember: replies. A live run's cost is recorded through the API as a
+# harvest run.
+#
+# Reads: secrets REVIEWER_API_KEY, REVIEWER_ANTHROPIC_API_KEY,
+# PROMOTE_APP_CLIENT_ID, PROMOTE_APP_PRIVATE_KEY (the pull request, as the
+# promote App); variables REVIEW_OWNER_LOGIN, REVIEW_MODELS ("harvest"),
+# REVIEW_MODEL_PRICES, REVIEW_BUDGET_PER_HARVEST_USD,
+# REVIEW_BUDGET_MONTHLY_USD.
+
+name: harvest
+
+on:
+  schedule:
+    - cron: "37 14 2 * *"
+  workflow_dispatch:
+    inputs:
+      live:
+        description: "Group with the model and open the pull request. Off: the dry-run, no model call and nothing written."
+        type: boolean
+        default: false
+      since:
+        description: "Read pull requests updated since this date (YYYY-MM-DD). Empty: one month ago."
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: harvest
+  cancel-in-progress: false
+
+env:
+  ORG: mini-app-polis
+  STANDARDS_REPO: ecosystem-standards
+
+jobs:
+  harvest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Reads public pull requests with this run's token; writes only through
+    # the App's token for the one standards repository.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Collect review threads, the inbox and rejections
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_OWNER_LOGIN: ${{ vars.REVIEW_OWNER_LOGIN }}
+          SINCE: ${{ inputs.since }}
+        run: |
+          set -euo pipefail
+          since="${SINCE:-$(date -u -d '1 month ago' +%F)}"
+          python3 scripts/harvest.py collect --since "$since" --org "$ORG" \
+            --standards-repo "$STANDARDS_REPO" --out "$RUNNER_TEMP/points.json"
+
+      - name: Propose candidates
+        id: propose
+        env:
+          LIVE: ${{ github.event_name == 'schedule' || inputs.live }}
+          API_KEY: ${{ secrets.REVIEWER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
+          REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
+          REVIEW_MODEL_PRICES: ${{ vars.REVIEW_MODEL_PRICES }}
+          REVIEW_BUDGET_PER_HARVEST_USD: ${{ vars.REVIEW_BUDGET_PER_HARVEST_USD }}
+          REVIEW_BUDGET_MONTHLY_USD: ${{ vars.REVIEW_BUDGET_MONTHLY_USD }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$LIVE" = "true" ]; then args+=(--live); fi
+          python3 scripts/harvest.py propose "$RUNNER_TEMP/points.json" \
+            --out "$RUNNER_TEMP/candidates.json" --standards-repo "$STANDARDS_REPO" "${args[@]}"
+          echo "live=$(jq -r .live "$RUNNER_TEMP/candidates.json")" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq '.candidates | length' "$RUNNER_TEMP/candidates.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Mint the App's token for the standards repository
+        id: app-token
+        if: steps.propose.outputs.live == 'true' && steps.propose.outputs.count != '0'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.PROMOTE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROMOTE_APP_PRIVATE_KEY }}
+          owner: ${{ env.ORG }}
+          repositories: ${{ env.STANDARDS_REPO }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.app-token.outputs.token != ''
+        with:
+          repository: ${{ env.ORG }}/${{ env.STANDARDS_REPO }}
+          ref: dev
+          path: standards
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Open the pull request of candidates
+        if: steps.app-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          python3 scripts/harvest.py write-rules "$RUNNER_TEMP/candidates.json" --standards-dir standards
+          # The standards repository's generator needs PyYAML; the runner's
+          # own Python takes no packages, so a venv of its own.
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pyyaml
+          (cd standards && "$RUNNER_TEMP/venv/bin/python" scripts/generate_reviewer_instructions.py)
+          branch="harvest/$(date -u +%Y-%m-%d)"
+          bot="${APP_SLUG}[bot]"
+          bot_id=$(gh api "/users/${bot}" --jq .id)
+          cd standards
+          git config user.name "$bot"
+          git config user.email "${bot_id}+${bot}@users.noreply.github.com"
+          git switch -c "$branch"
+          git add coding-standards/general.yaml coding-standards/REVIEWER.md
+          git commit -q -m "feat(coding-standards): propose this month's harvested candidates"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${ORG}/${STANDARDS_REPO}.git" "HEAD:refs/heads/${branch}"
+          gh pr create -R "${ORG}/${STANDARDS_REPO}" --base dev --head "$branch" \
+            --title "feat(coding-standards): propose this month's harvested candidates" \
+            --body-file ../harvest-pr.md
