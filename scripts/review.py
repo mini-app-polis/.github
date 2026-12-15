@@ -471,7 +471,9 @@ def call_model(*, key: str, model: str, context: Context, max_output: int) -> di
         "system": [{"type": "text", "text": context.prefix, "cache_control": {"type": "ephemeral"}}],
         "messages": [{"role": "user", "content": context.rest}],
         "tools": [REVIEW_TOOL],
-        "tool_choice": {"type": "tool", "name": "post_review"},
+        # auto, not a forced tool: the review models refuse a forced tool_choice.
+        # The instructions ask for post_review, and no call is a failed review.
+        "tool_choice": {"type": "auto"},
     }
     return http(
         "POST",
