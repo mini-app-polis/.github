@@ -83,6 +83,8 @@ company, organization, product, hosting provider or service, or a rule ID.
 Give each a title, a description of what it asks and why, check notes that
 begin with "LLM CHECK." and say how to spot a violation in a diff, and the
 numbers of the points it came from. Propose nothing if nothing recurs.
+Answer only by calling propose_candidates once, with an empty list when
+nothing recurs.
 """
 
 TOOL = {
@@ -288,7 +290,9 @@ def call_model(model: str, text: str) -> dict[str, Any]:
             "max_tokens": OUTPUT_TOKENS,
             "system": INSTRUCTIONS,
             "tools": [TOOL],
-            "tool_choice": {"type": "tool", "name": TOOL["name"]},
+            # auto, not a forced tool: the review models refuse a forced
+            # tool_choice. The instructions ask for the tool call.
+            "tool_choice": {"type": "auto"},
             "messages": [{"role": "user", "content": text}],
         },
         timeout=300,
