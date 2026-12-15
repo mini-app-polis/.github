@@ -123,6 +123,45 @@ class Standards(unittest.TestCase):
         self.assertIn("::warning::", out)
 
 
+class CallModel(unittest.TestCase):
+    CONTEXT = review.Context(prefix="instructions", rest="the diff", paths=[])
+    REFUSED = (
+        'POST https://api.anthropic.com/v1/messages: HTTP 400 {"type":"error","error":'
+        '{"type":"invalid_request_error","message":"tool_choice: type \\"tool\\" and '
+        '\\"any\\" are not supported for this model."}}'
+    )
+
+    def call(self, answers: list) -> list[dict]:
+        sent: list[dict] = []
+
+        def fake_http(method, url, *, headers=None, body=None, timeout=60):
+            sent.append(json.loads(json.dumps(body)))
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with mock.patch.object(review, "http", fake_http):
+            self.result = review.call_model(key="k", model="m", context=self.CONTEXT, max_output=10)
+        return sent
+
+    def test_a_model_that_accepts_forcing_is_forced_to_post_review(self) -> None:
+        sent = self.call([{"content": []}])
+        self.assertEqual([b["tool_choice"] for b in sent], [{"type": "tool", "name": "post_review"}])
+
+    def test_a_model_that_refuses_forcing_is_asked_again_with_auto(self) -> None:
+        sent = self.call([review.Failure(self.REFUSED), {"content": ["the review"]}])
+        self.assertEqual(
+            [b["tool_choice"] for b in sent],
+            [{"type": "tool", "name": "post_review"}, {"type": "auto"}],
+        )
+        self.assertEqual(self.result, {"content": ["the review"]})
+
+    def test_any_other_failure_is_not_retried(self) -> None:
+        with self.assertRaises(review.Failure):
+            self.call([review.Failure("POST https://api.anthropic.com/v1/messages: HTTP 529 overloaded")])
+
+
 class Task(unittest.TestCase):
     def test_the_headings_agent_pull_requests_carry(self) -> None:
         body = "Opened by the agent.\n\n### Done when\n\nIt works.\n\n### Constraints\n\nNone here.\n\n### The agent's summary\n\nDid it."

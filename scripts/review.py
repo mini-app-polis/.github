@@ -464,24 +464,43 @@ def build_context(*, kind: str, standards: str, file_map: list[str],
     return Context(prefix=prefix, rest="\n\n".join(parts), paths=shown)
 
 
+#: The API's refusal of a forced tool call, from a model that accepts only auto.
+FORCED_TOOL_REFUSED = "tool_choice: type"
+
+
 def call_model(*, key: str, model: str, context: Context, max_output: int) -> dict[str, Any]:
+    """One review from the model, through post_review.
+
+    The call forces post_review. Some models refuse a forced tool_choice; for
+    those the API rejects the request before the model runs, and it is sent
+    again with auto, where the instructions ask for post_review. A model that
+    accepts forcing is held to it: with auto it may answer in prose instead.
+    """
     body = {
         "model": model,
         "max_tokens": max_output,
         "system": [{"type": "text", "text": context.prefix, "cache_control": {"type": "ephemeral"}}],
         "messages": [{"role": "user", "content": context.rest}],
         "tools": [REVIEW_TOOL],
-        # auto, not a forced tool: the review models refuse a forced tool_choice.
-        # The instructions ask for post_review, and no call is a failed review.
-        "tool_choice": {"type": "auto"},
+        "tool_choice": {"type": "tool", "name": "post_review"},
     }
-    return http(
-        "POST",
-        "https://api.anthropic.com/v1/messages",
-        headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-        body=body,
-        timeout=300,
-    )
+
+    def send() -> dict[str, Any]:
+        return http(
+            "POST",
+            "https://api.anthropic.com/v1/messages",
+            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+            body=body,
+            timeout=300,
+        )
+
+    try:
+        return send()
+    except Failure as exc:
+        if FORCED_TOOL_REFUSED not in str(exc):
+            raise
+    body["tool_choice"] = {"type": "auto"}
+    return send()
 
 
 def review_input(response: dict[str, Any]) -> dict[str, Any]:
