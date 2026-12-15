@@ -1,3 +1,10 @@
+## [3.56.2](https://github.com/mini-app-polis/.github/compare/v3.56.1...v3.56.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **review:** use auto tool_choice; review models refuse a forced tool call ([d6ac0ab](https://github.com/mini-app-polis/.github/commit/d6ac0ab2fbd55d2b8979fc3983fa3f6168b8065d))
+
 ## [3.56.1](https://github.com/mini-app-polis/.github/compare/v3.56.0...v3.56.1) (2026-12-14)
 
 
