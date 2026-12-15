@@ -1,3 +1,10 @@
+## [3.56.3](https://github.com/mini-app-polis/.github/compare/v3.56.2...v3.56.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **review:** force post_review, falling back to auto for models that refuse a forced tool call ([49dd486](https://github.com/mini-app-polis/.github/commit/49dd48626ede070d8c32967373fb306571472203))
+
 ## [3.56.2](https://github.com/mini-app-polis/.github/compare/v3.56.1...v3.56.2) (2026-12-15)
 
 
