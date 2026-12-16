@@ -17,9 +17,9 @@
 # @semantic-release/git and semantic-release make them; semantic-release
 # itself runs only with --dry-run, to show what the next push would release.
 #
-#   1. Release commit pushed, no tag. While it is untagged, a release of a
-#      later commit refuses. The re-run finds the release commit on top of
-#      its commit, tags it, and the later release then counts from it.
+#   1. Release commit pushed, no tag. A release of a later commit lists it
+#      as unfinished. The re-run finds the release commit on top of its
+#      commit, tags it, and the later release then counts from it.
 #   2. Tag pushed, GitHub release missing. The re-run asks for the GitHub
 #      release and for nothing else.
 #   3. Tag pushed, major tag not moved. The re-run moves it; a re-run of an
@@ -27,6 +27,10 @@
 #   4. The reconciler's ref finishes the release it names, from any branch,
 #      and only a vX.Y.Z tag on main.
 #   5. A release on any branch but main refuses; a dry run does not.
+#   6. A later release finishes an unfinished one itself: release-state.sh
+#      lists it, finishing it by its sha tags it (as finish-unfinished.sh
+#      does before semantic-release runs), and the later release counts
+#      from it, with no re-run of the stopped one.
 #
 # Usage: scripts/check-release-resume.sh <fixture dir> <release tooling dir>
 #   The tooling dir is .github/actions/semantic-release, with `npm ci` run in
@@ -165,7 +169,9 @@ second="$(git rev-parse HEAD)"
 
 checkout 1a "${second}"
 echo "A release of a later commit, while 1.0.0 is untagged:"
-refuses
+state
+expect state release
+expect unfinished "${release1}"
 
 checkout 1b "${first}"
 state
@@ -286,7 +292,50 @@ state GITHUB_REF=refs/heads/dev DRY_RUN=true GITHUB_RELEASE_EXISTS=true
 expect state finish
 echo "::endgroup::"
 
+echo "::group::6. a later release finishes an unfinished one"
+# 1.2.0's run pushed its release commit and stopped before the tag; nobody
+# re-ran it, and main moved on.
+checkout 6a "${release2}"
+echo "third" > third.txt
+git add third.txt
+git commit --quiet --message "feat: a third feature"
+release_commit 1.2.0
+git push --quiet origin main
+release3="$(git rev-parse HEAD)"
+echo "fourth" > fourth.txt
+git add fourth.txt
+git commit --quiet --message "feat: a fourth feature"
+git push --quiet origin main
+fourth="$(git rev-parse HEAD)"
+
+checkout 6b "${fourth}"
+state
+expect state release
+expect unfinished "${release3}"
+state TARGET_SHA="${release3}" GITHUB_RELEASE_EXISTS=false
+expect state finish
+expect tag v1.2.0
+expect sha "${release3}"
+expect create-tag true
+expect create-github-release true
+expect move-major-tag true
+finish
+[ "$(remote_tag_commit v1.2.0)" = "${release3}" ] || fail "v1.2.0 is not on its release commit."
+[ "$(remote_tag_commit v1)" = "${release3}" ] || fail "v1 was not moved onto v1.2.0."
+echo "Only a release commit is finished by its sha:"
+refuses TARGET_SHA="${fourth}"
+
+checkout 6c "${fourth}"
+state
+expect state release
+expect unfinished ""
+dry_release "${scratch}/6c.log"
+grep -q "Found git tag v1.2.0" "${scratch}/6c.log" || { cat "${scratch}/6c.log"; fail "The next release does not count from v1.2.0."; }
+grep -qi "the next release version is 1.3.0" "${scratch}/6c.log" || { cat "${scratch}/6c.log"; fail "The next release is not 1.3.0."; }
+echo "::endgroup::"
+
 [ "$(release_commits 1.0.0)" -eq 1 ] && [ "$(release_commits 1.1.0)" -eq 1 ] \
+  && [ "$(release_commits 1.2.0)" -eq 1 ] \
   || fail "main holds a duplicate release commit."
-[ "$(remote_tags)" = "v1 v1.0.0 v1.1.0 " ] || fail "The remote holds tags '$(remote_tags)'."
-echo "A re-run finishes a stopped release with one tag and one release commit per version."
+[ "$(remote_tags)" = "v1 v1.0.0 v1.1.0 v1.2.0 " ] || fail "The remote holds tags '$(remote_tags)'."
+echo "A stopped release is finished by its re-run or by the next release, with one tag and one release commit per version."

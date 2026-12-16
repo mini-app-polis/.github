@@ -50,8 +50,8 @@ ADR-0017 records why it runs on GitHub Actions from this repository.
 
 The pipeline's settings that change over time (its current major, the
 canary repositories, the soak period and the repositories already moved
-onto it) live in `pipeline.yaml` at the root of this repository. Conformance rules and the
-release reconciler read them from there; nothing else restates them.
+onto it) live in `pipeline.yaml` at the root of this repository. Conformance rules read
+them from there; nothing else restates them.
 
 ### One commit, one run
 
@@ -941,8 +941,8 @@ against a local server standing in for each target.
 **The record.** Verified or not, the stage writes a commit status on `sha`,
 the release's commit in production: context `pipeline/verify (<environment>)`,
 `success` or `failure`, with the version and the reason in its description
-and the run as its link. It is read by ref, so the release reconciler reads
-it from the release tag
+and the run as its link. It is read by ref, so it can be read
+from the release tag
 (`GET /repos/<owner>/<repo>/commits/<tag>/statuses`, newest of the context
 first). A commit status was chosen over a GitHub deployment status, which
 would need a deployment the pipeline does not make, and over a check run,
@@ -1278,28 +1278,23 @@ Two layers keep the pipeline whole.
   caller to be thin, at the current major, with no inline jobs beyond the
   extension points and no deploy path outside the pipeline.
 
-### The release reconciler
+### Finishing a stopped release
 
-A release that stopped partway is finished inside the pipeline, not by
-hand. The release reconciler runs in AWS on the fleet's existing
-EventBridge schedule. On each pass, for each repository:
+A release that stopped partway is finished inside the pipeline, never by
+hand, and never blocks the releases after it:
 
-1. It reads the newest release (its tag and commit), what the production
-   target reports it runs, and the evaluations recorded for that version.
-2. If a stage is missing (not deployed, not verified, not evaluated), it
-   finds the original run for that commit and re-runs its failed or
-   skipped jobs in that run, so the build stays one flow with one view.
-3. When the original run can no longer be re-run, there is no run to
-   resume: `pipeline.yml` takes no release tag to finish, since its
-   `build` builds the run's commit, never a tag. Such a release is stuck.
-4. A release that stays stuck unchanged alerts once, not on every pass.
+- **Stopped in `release`** (its release commit pushed, its tag, GitHub
+  release or major tag not): the next release on `main` finishes it first,
+  then cuts its own (see Shared release, "Re-running a release"). Re-running
+  the stopped run finishes it sooner.
+- **Stopped in `deploy`, `verify` or `evaluate-post`:** the next release
+  deploys, verifies and evaluates a newer version, which supersedes it.
+  Re-running the stopped run's failed jobs finishes it sooner.
 
-The reconciler never builds, releases or deploys anything itself: it only
-asks the pipeline to resume.
-
-The reconciler is not running yet. Until it is, a person finishes a
-stopped release by the same steps, from the Actions tab (see Pipeline
-runbook, "A release that stopped partway").
+The pipeline-main-failing-streak alarm and Pipeline Health show a stopped
+release; the steps are in the Pipeline runbook, "A release that stopped
+partway". `release.yml` and the action also take `ref`, a release tag on
+`main`, to finish that release in a run of its own.
 
 ### Changing the pipeline
 
@@ -1326,7 +1321,7 @@ reaches them before it is released.
 - **Canary first.** A new major runs on the canary repositories named in
   `pipeline.yaml` first, one for each deploy target. It moves to the rest of the fleet after the soak
   period in `pipeline.yaml` has passed with every stage exercised on `dev`
-  and `main`, including one reconciler recovery, and no failure caused by
+  and `main`, including one recovery of a stopped release, and no failure caused by
   the pipeline.
 - **Versions.** semantic-release cuts `vX.Y.Z` from the commit messages and
   moves the major tag (see Versioning below). Callers pin the major. A
@@ -1496,7 +1491,7 @@ each run, the action's `release-state.sh` must say `release` on the
 unreleased commit and `finish` with that tag on the released one.
 `scripts/check-release-resume.sh` proves the re-run of a release that
 stopped partway, in the same kind of scratch repository: a release commit
-pushed with no tag (and a later release refusing until it is tagged), a tag
+pushed with no tag (and a later release finishing it itself), a tag
 with no GitHub release, a major tag never moved, an older release finished
 without dragging the major tag back, and the reconciler's `ref`, from any
 branch, as a release tag on `main` only. Each re-run must leave exactly one
@@ -1667,21 +1662,21 @@ nothing else changes what runs.
 
 A release on `main` can stop after any of its steps: in `release` itself
 (after the release commit, after the tag, after the GitHub release), or
-in a later stage (`deploy`, `verify`, `evaluate-post`). The release
-reconciler finishes such a release on its schedule; until it runs, a
-person does what it would do, by these steps. Both only ask the original
-run to go on.
+in a later stage (`deploy`, `verify`, `evaluate-post`). The next release
+finishes or supersedes it (see Finishing a stopped release); to finish it
+sooner, a person asks the original run to go on, by these steps.
 
 **Recognising one.** The run on `main` is red at `release` or after it,
-or a later release fails in `release` with "Release commit … has no tag
-v…. Re-run the release job of the run that made it". The `release`
-job's "Find this commit's release" step prints what is missing
+or a later release's `release` job warns "Release commit … has no tag
+v…: it is finished before this release" (it then finishes it). The
+`release` job's "Find this commit's release" step prints what is missing
 (`create-tag`, `create-github-release`, `move-major-tag`).
 
 **Finishing it:**
 
-1. Merge nothing else into `main` until it is finished. A later release
-   refuses anyway while a release commit has no tag.
+1. A release stopped in `release` is also finished by the next release on
+   `main`, which tags it before cutting its own; re-running it finishes it
+   sooner.
 2. Open the original run, the push to `main` that cut the release (its
    commit is the one before the release commit), and click **Re-run
    failed jobs**.
@@ -1704,16 +1699,13 @@ job's "Find this commit's release" step prints what is missing
      the fixed pipeline.
    - The repository's own code, in `deploy` or after it: release the fix.
      Its run deploys, verifies and evaluates the newer version, which
-     supersedes the stopped one; the stopped run is left as it is. A
-     release stopped in `release` itself cannot be superseded this way,
-     since a later release refuses until it is tagged.
+     supersedes the stopped one; the stopped run is left as it is.
 4. When the original run cannot be re-run (past 30 days, or its artifact
    is gone), there is no run to resume: `pipeline.yml` takes no release
-   tag to finish (see The release reconciler). A release stopped in
-   `deploy` or after it is superseded by the next release, as in step 3.
-   One stopped in `release` itself holds every later release until its
-   tag exists, and only a change to the pipeline can finish it; never tag
-   it by hand (see "Never by hand" above).
+   tag to finish. A release stopped in `deploy` or after it is superseded
+   by the next release, as in step 3, and one stopped in `release` itself
+   is finished by it, as in step 1; never tag it by hand (see "Never by
+   hand" above).
 5. Check the records in the table above, for the release's version.
 
 `release.yml`, run by hand from the Actions tab, is a dry run: it shows
@@ -2102,13 +2094,18 @@ does not run, and the action finishes what that release is missing:
 The tag is never moved once pushed, and the major tag moves only onto the
 newest release of its major, in a repository that already keeps major tags,
 so finishing an old release never drags it back. While a release commit has
-no tag, a release of a later commit refuses rather than cut that version a
-second time; re-running the stopped run finishes it. A dry run says what it
-would finish and does nothing.
+no tag, a release of a later commit finishes it first (tag, GitHub release,
+major tag, by `finish-unfinished.sh`) and then runs semantic-release, which
+counts from that tag rather than cut the version a second time. So a release
+stopped in `release` never holds up the ones after it: the next merge to
+`main` finishes it, or re-running the stopped run does. The finished version
+gets no publish of its own; the next release ships its changes. A dry run
+says what it would finish and does nothing.
 
 `release-state.sh` decides what is missing and changes nothing;
 `finish-release.sh` does the git half; the GitHub release is one `gh release
-create`. `scripts/check-release-resume.sh` proves the first two against a
+create`; `finish-unfinished.sh` does both for each earlier unfinished release
+commit before a new release. `scripts/check-release-resume.sh` proves the first two against a
 scratch repository (see Running a stage twice).
 
 ### Publishing and notices after the release
