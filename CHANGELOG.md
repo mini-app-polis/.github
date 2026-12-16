@@ -1,3 +1,12 @@
+## [3.56.4](https://github.com/mini-app-polis/.github/compare/v3.56.3...v3.56.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* **deps:** bump semver to 7.8.6 in the release tooling for GHSA-rfgr-cjwv-66j6 ([7afbd60](https://github.com/mini-app-polis/.github/commit/7afbd6047a277fc3d2e0050c19cb7225cfb9aa3a))
+* **release:** finish an earlier untagged release before cutting the next, instead of refusing every later release ([712ec88](https://github.com/mini-app-polis/.github/commit/712ec88e6f391f5f8620edec2c3c3a820dad0665))
+* **release:** keep setup-node at v7.2.0 from main ([85a3cd9](https://github.com/mini-app-polis/.github/commit/85a3cd96a5dd56985b6330940d3eda7628e70eca))
+
 ## [3.56.3](https://github.com/mini-app-polis/.github/compare/v3.56.2...v3.56.3) (2026-12-15)
 
 
