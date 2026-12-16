@@ -7,7 +7,10 @@
 # in api-kaianolevine-com, and every other uv repo carried the same two. A
 # pnpm repo is the same job with a different lever: a raised range in
 # package.json for a direct dependency, a `pnpm.overrides` entry for a
-# transitive one, then a re-lock.
+# transitive one, then a re-lock. An npm repo (package-lock.json) first
+# re-locks the flagged package inside its dependents' ranges with
+# `npm update`, and only falls back to the pnpm levers, in npm's form
+# (`overrides`), when that leaves it flagged.
 #
 # Neither existing mechanism covers it. Dependabot security updates act on
 # GitHub's advisory database, which lags the PyPA advisories pip-audit reads
@@ -20,17 +23,19 @@
 #
 # So this runs from here, over the whole fleet, on a schedule, and for one
 # repository when it is dispatched with `repository` set: api-kaianolevine-com
-# does that within minutes of a build failing its dependency audit, so a new
+# does that within minutes of any fleet repository's build failing its
+# dependency audit (it reads the org's workflow_run webhook), so a new
 # advisory does not wait for the next scheduled run. Either way:
 #
 #   1. discover — every repository the promote App is installed on, not
-#      archived, with a uv.lock or a pnpm-lock.yaml on `dev` (uv.lock wins
-#      if it has both). A new repo is covered the day the App is installed
-#      on it; nothing is added to the repo itself.
+#      archived, with a uv.lock, a pnpm-lock.yaml or a package-lock.json on
+#      `dev` (the first of those it has wins). A new repo is covered the day
+#      the App is installed on it; nothing is added to the repo itself.
 #   2. fix, per repository — check out `dev`, run the same audit
 #      security.yml runs, re-lock each flagged package at the smallest
 #      version that clears it (scripts/fix-vulnerable-deps.py for uv,
-#      scripts/fix-vulnerable-pnpm-deps.py for pnpm), re-audit, and open or
+#      scripts/fix-vulnerable-pnpm-deps.py for pnpm,
+#      scripts/fix-vulnerable-npm-deps.py for npm), re-audit, and open or
 #      refresh one `fix(deps)` pull request into `dev` from the
 #      `security-fix/deps` branch. automerge.yml merges it once CI is green;
 #      it reaches `main` through the promotion pull request like anything
@@ -38,8 +43,9 @@
 #
 # A job fails, and says why in its summary, only when an advisory is left
 # that re-locking cannot clear: no fixed version is published yet, or a
-# declared range keeps the lock below it (or, for pnpm, the dependency is
-# declared in a form with no simple range to raise). That is the case that needs a
+# declared range keeps the lock below it (or, for pnpm and npm, the
+# dependency is declared in a form with no simple range to raise). That is
+# the case that needs a
 # person, and the red job is how it gets one.
 #
 # When `dev` is already clean the job opens nothing, and closes a leftover
@@ -48,7 +54,7 @@
 # so an unmerged fix does not restart CI every day.
 #
 # Each repository is audited with the first source its own build uses:
-# pip-audit for uv, osv-scanner for pnpm. A finding only security.yml's
+# pip-audit for uv, osv-scanner for pnpm and npm. A finding only security.yml's
 # GitHub advisory pass makes is fixed by hand.
 #
 # Runs as the promote App (the org secrets promote.yml and automerge.yml
@@ -94,7 +100,7 @@ env:
   npm_config_fetch_retry_maxtimeout: "60000"
   ORG: mini-app-polis
   BRANCH: security-fix/deps
-  # The osv-scanner security.yml audits pnpm repositories with: keep the two
+  # The osv-scanner security.yml audits Node repositories with: keep the two
   # in step, so the fix and the gate read the same findings.
   OSV_SCANNER_VERSION: "2.5.1"
 
@@ -133,7 +139,7 @@ jobs:
           permission-contents: read
 
       # One matrix entry per repository: its name and which lock it has.
-      - name: List repositories with a uv.lock or pnpm-lock.yaml on dev
+      - name: List repositories with a uv.lock, pnpm-lock.yaml or package-lock.json on dev
         id: list
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -147,12 +153,14 @@ jobs:
               repos+=("${name} uv")
             elif gh api "repos/${ORG}/${name}/contents/pnpm-lock.yaml?ref=dev" --silent 2>/dev/null; then
               repos+=("${name} pnpm")
+            elif gh api "repos/${ORG}/${name}/contents/package-lock.json?ref=dev" --silent 2>/dev/null; then
+              repos+=("${name} npm")
             fi
           done < <(gh api --paginate /installation/repositories \
                      --jq '.repositories[] | select(.archived | not) | .name')
           echo "Fleet: ${repos[*]:-none}"
           if [ -n "$ONLY" ] && [ "${#repos[@]}" -eq 0 ]; then
-            echo "::error::${ORG}/${ONLY} has no uv.lock or pnpm-lock.yaml on dev, or the App is not installed on it."
+            echo "::error::${ORG}/${ONLY} has no uv.lock, pnpm-lock.yaml or package-lock.json on dev, or the App is not installed on it."
             exit 1
           fi
           printf '%s\n' "${repos[@]}" \
@@ -218,7 +226,7 @@ jobs:
       # package.json from the workspace root by default, and the target is
       # at target/.
       - name: Set up Node
-        if: matrix.kind == 'pnpm'
+        if: matrix.kind == 'pnpm' || matrix.kind == 'npm'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
@@ -229,18 +237,28 @@ jobs:
         with:
           package_json_file: target/package.json
 
+      # Node 22 ships npm 10, which drops the lock's `libc` fields from
+      # platform packages whenever it rewrites a lock; npm 11 keeps them, so
+      # the pull request moves only the flagged package. The script refuses
+      # an older npm.
+      - name: Set up npm 11
+        if: matrix.kind == 'npm'
+        run: |
+          npm install --global npm@11
+          npm --version
+
       # As security.yml installs it: the asset URL from the release API,
       # cached per version so a run only downloads when the cache is cold.
       - name: Restore osv-scanner
         id: osv-cache
-        if: matrix.kind == 'pnpm'
+        if: matrix.kind != 'uv'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fleet-tools/osv-scanner
           key: osv-scanner-${{ env.OSV_SCANNER_VERSION }}-linux-amd64
 
       - name: Install osv-scanner
-        if: matrix.kind == 'pnpm' && steps.osv-cache.outputs.cache-hit != 'true'
+        if: matrix.kind != 'uv' && steps.osv-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -263,7 +281,7 @@ jobs:
           chmod +x "${dir}/osv-scanner"
 
       - name: Put osv-scanner on PATH
-        if: matrix.kind == 'pnpm'
+        if: matrix.kind != 'uv'
         run: |
           echo "${HOME}/.cache/fleet-tools/osv-scanner" >> "$GITHUB_PATH"
           "${HOME}/.cache/fleet-tools/osv-scanner/osv-scanner" --version
@@ -277,6 +295,10 @@ jobs:
           if [ "$KIND" = pnpm ]; then
             python -m pip install --upgrade pip pyyaml
             python fleet/scripts/fix-vulnerable-pnpm-deps.py target
+          elif [ "$KIND" = npm ]; then
+            # pyyaml: the npm script shares the pnpm script's audit.
+            python -m pip install --upgrade pip pyyaml
+            python fleet/scripts/fix-vulnerable-npm-deps.py target
           else
             python -m pip install --upgrade pip pip-audit
             python fleet/scripts/fix-vulnerable-deps.py target
@@ -298,6 +320,7 @@ jobs:
           set -euo pipefail
           files=(uv.lock)
           [ "$KIND" = pnpm ] && files=(package.json pnpm-lock.yaml)
+          [ "$KIND" = npm ] && files=(package.json package-lock.json)
           bash ../fleet/scripts/open-lock-pr.sh "$REPO" "$BRANCH" ../fix-subject.txt ../fix-body.md "${files[@]}"
 
       - name: Close a pull request dev no longer needs

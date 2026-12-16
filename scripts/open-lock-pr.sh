@@ -7,7 +7,8 @@
 #
 # Run from the target repository's working tree, checked out at `dev`, with
 # the changed files in place and uncommitted: uv.lock unless others are
-# named (a pnpm fix changes package.json and pnpm-lock.yaml). The branch is
+# named (a pnpm fix changes package.json and pnpm-lock.yaml, an npm fix
+# package.json and package-lock.json). The branch is
 # always exactly one commit on top of `dev`, so:
 #
 #   - if the remote branch already is that commit — its parent is the
