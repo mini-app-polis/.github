@@ -1,3 +1,10 @@
+# [3.57.0](https://github.com/mini-app-polis/.github/compare/v3.56.4...v3.57.0) (2026-12-16)
+
+
+### Features
+
+* **dependency-fix:** re-lock vulnerable packages in npm repositories ([299dc9f](https://github.com/mini-app-polis/.github/commit/299dc9f86937220063c4e96972bc417ad0431b6c))
+
 ## [3.56.4](https://github.com/mini-app-polis/.github/compare/v3.56.3...v3.56.4) (2026-12-16)
 
 
