@@ -554,6 +554,8 @@ jobs:
         run: python3 scripts/test_review.py
       - name: The harvest drops rejections, carries remember replies and makes no call on a dry-run
         run: python3 scripts/test_harvest.py
+      - name: The npm dependency fix re-locks, raises or overrides as it should
+        run: python3 scripts/test_fix_vulnerable_npm_deps.py
 
   # The evaluation stages (stages-evaluate.yml) against the stand-in API.
   # Evaluation asks about a commit, not a profile's build, so each case runs

@@ -2616,8 +2616,9 @@ neither on the comment.
 
 Two workflows here are not called by anything. They run in this repository,
 find every repository the promote App is installed on that has a `uv.lock`
-on `dev` (for `dependency-fix.yml`, or a `pnpm-lock.yaml`), and re-lock
-each one, opening one `fix(deps)` pull request into `dev` per repository.
+on `dev` (for `dependency-fix.yml`, or a `pnpm-lock.yaml` or a
+`package-lock.json`), and re-lock each one, opening one `fix(deps)` pull
+request into `dev` per repository.
 `automerge.yml` merges it once CI is green, and it reaches `main` through
 the promotion pull request like anything else.
 Both open or refresh their pull request with `scripts/open-lock-pr.sh`: the
@@ -2626,7 +2627,7 @@ it already carries the same lock on the current `dev`.
 
 | Workflow | Trigger | Re-locks | Branch |
 |---|---|---|---|
-| `dependency-fix.yml` | once a day (10:23 UTC), or by hand | each package the dependency audit (SEC-003) flags, to the smallest version that clears it | `security-fix/deps` |
+| `dependency-fix.yml` | once a day (10:23 UTC), by hand, or dispatched for one repository when its build fails the dependency audit | each package the dependency audit (SEC-003) flags, to the smallest version that clears it | `security-fix/deps` |
 | `commons-update.yml` | a library's release run, as its `commons-update` job after `publish`, or by hand | one fleet library, to the version just released | `commons-update/<package>` |
 
 ### dependency-fix in a pnpm repository
@@ -2648,6 +2649,38 @@ security.yml runs:
   and the advisory is reported as not cleared.
 
 The pull request carries `package.json` and `pnpm-lock.yaml`.
+
+### dependency-fix in an npm repository
+
+A repository whose only lock is `package-lock.json` is fixed by
+`scripts/fix-vulnerable-npm-deps.py`, against the same osv-scanner audit
+(it reuses the pnpm script's), in two passes:
+
+- **Re-lock.** Each flagged package is moved with
+  `npm update <name> --package-lock-only`: every copy goes to the newest
+  release its dependents' ranges allow, and nothing else in the lock moves.
+  Most advisories end here, with `package.json` untouched.
+- **Raise.** What the re-lock leaves flagged gets the pnpm script's edit in
+  npm's form: a direct dependency's range raised to the fixed version, or an
+  `overrides` entry for the release line, `"name@7": "^7.8.6"`, re-resolved
+  with `npm install --package-lock-only`. An edit that does not resolve, or
+  does not clear its advisory, is dropped and reported, and the job fails.
+
+It runs with npm 11, which the job installs over Node 22's npm 10: npm 10
+drops the `libc` fields of platform packages from any lock it rewrites,
+and the script refuses to run on it. The pull request carries
+`package.json` and `package-lock.json`.
+
+### Dispatched on a failed audit
+
+The schedule is the backstop. A build that fails the dependency audit
+(security.yml's `Audit …` or `Check …` step, on a finding) in any fleet
+repository is seen by api-kaianolevine-com through the org's `workflow_run`
+webhook, which dispatches `dependency-fix.yml` with `repository` set within
+minutes, on any branch's failure, for any repository with one of the three
+locks on `dev`. A failure before the audit ran (the scanner would not
+install) is re-run instead. Nothing in the failing repository or in the
+security stage dispatches it.
 
 ### commons-update
 
