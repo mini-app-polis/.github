@@ -20,20 +20,25 @@
 #      tag may or may not be there.
 #
 # None of them: `state=release`, and semantic-release runs as it always has.
+# When an earlier release commit on the branch never got its tag (a release
+# that stopped between its push and its tag), `unfinished` lists those
+# release commits, oldest first: the action finishes each (TARGET_SHA below)
+# before semantic-release runs, so semantic-release counts from their tags
+# and a release stopped partway never holds up the ones after it.
 # Otherwise `state=finish`: semantic-release does not run (it would refuse,
 # with the branch ahead of this commit, or cut a second release commit for
 # the same version), and the finish step does what the outputs below say is
 # missing.
 #
 # Refuses (exit 1) to run anything but a dry run off the release branch, a
-# `ref` that is not a vX.Y.Z tag on the release branch, a tag that disagrees
-# with the release commit it should be on, and a release whose history holds
-# an earlier release commit that was never tagged: releasing on top of that
-# would cut the same version again, in a second release commit.
+# `ref` that is not a vX.Y.Z tag on the release branch, and a tag that
+# disagrees with the release commit it should be on.
 #
 # Environment (all optional):
 #   TARGET_REF             A vX.Y.Z tag to finish (the reconciler's `ref`).
 #                          Empty: HEAD.
+#   TARGET_SHA             A release commit on the release branch to finish:
+#                          one listed in `unfinished`. Empty: HEAD.
 #   RELEASE_BRANCH         The branch releases are cut on. Default main.
 #   REMOTE                 The remote to read it from. Default origin.
 #   GITHUB_REF             The run's ref. Checked unless TARGET_REF or DRY_RUN.
@@ -47,6 +52,8 @@
 #
 # Prints key=value lines, for $GITHUB_OUTPUT:
 #   state                  release | finish
+#   unfinished             release: earlier untagged release commits, oldest
+#                          first, space separated; empty when there are none.
 #   tag, version, sha      The release's tag, version and commit (finish).
 #   create-tag             true when the release commit has no tag yet.
 #   create-github-release  true | false | unknown (GITHUB_RELEASE_EXISTS empty).
@@ -60,6 +67,7 @@ set -euo pipefail
 release_branch="${RELEASE_BRANCH:-main}"
 remote="${REMOTE:-origin}"
 target_ref="${TARGET_REF:-}"
+target_sha="${TARGET_SHA:-}"
 dry_run="${DRY_RUN:-false}"
 github_release_exists="${GITHUB_RELEASE_EXISTS:-}"
 major_tags="${MAJOR_TAGS:-auto}"
@@ -108,6 +116,13 @@ if [ -n "${target_ref}" ]; then
   [ -n "${target}" ] || refuse "ref ${target_ref} is not a tag in this repository."
   on_branch "${target}" \
     || refuse "ref ${target_ref} is not on ${release_branch}. Releases are cut and finished on ${release_branch} only."
+elif [ -n "${target_sha}" ]; then
+  target="$(git rev-parse -q --verify "${target_sha}^{commit}" 2>/dev/null || true)"
+  [ -n "${target}" ] || refuse "${target_sha} is not a commit in this checkout."
+  on_branch "${target}" \
+    || refuse "${target_sha} is not on ${release_branch}. Releases are cut and finished on ${release_branch} only."
+  [ -n "$(release_version "${target}")" ] \
+    || refuse "${target_sha} is not a release commit. Only an unfinished release commit is finished by its sha."
 else
   target="$(git rev-parse HEAD)"
   if [ "${dry_run}" != "true" ]; then
@@ -154,22 +169,25 @@ if [ -z "${tag}" ] && on_branch "${target}"; then
 fi
 
 if [ -z "${tag}" ]; then
-  # Nothing released this commit yet. Refuse to release on top of a release
-  # commit that never got its tag: semantic-release would count from the tag
-  # before it and cut the same version again.
+  # Nothing released this commit yet. A release commit before it that never
+  # got its tag is listed, to be finished first: semantic-release would
+  # otherwise count from the tag before it and cut the same version again.
   last="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${target}" 2>/dev/null || true)"
   range="${target}"
   if [ -n "${last}" ]; then
     range="${last}..${target}"
   fi
+  unfinished=()
   while read -r commit; do
     [ -n "${commit}" ] || continue
     version="$(release_version "${commit}")"
     if [ -n "${version}" ] && [ -z "$(tag_commit "v${version}")" ]; then
-      refuse "Release commit ${commit} (${version}) has no tag v${version}. Re-run the release job of the run that made it, which finishes it, before releasing anything after it."
+      echo "::warning::Release commit ${commit} (${version}) has no tag v${version}: it is finished before this release." >&2
+      unfinished+=("${commit}")
     fi
-  done < <(git rev-list --first-parent "${range}")
+  done < <(git rev-list --first-parent --reverse "${range}")
   echo "state=release"
+  echo "unfinished=${unfinished[*]}"
   exit 0
 fi
 

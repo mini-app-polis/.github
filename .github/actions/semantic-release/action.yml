@@ -34,7 +34,9 @@
 # run; the action finishes what that release is missing (its tag, its
 # GitHub release, the major tag) and reports it as published. So a re-run of
 # a release that failed partway finishes it, with no second tag and no
-# second release commit. A step of the caller's own after this one (a
+# second release commit. A release cut on top of an earlier release commit
+# that never got its tag finishes that one first (finish-unfinished.sh), so
+# a release stopped partway never holds up the releases after it. A step of the caller's own after this one (a
 # package upload, a fleet notice) runs on `published` and makes itself safe
 # to repeat; the repository README, "Shared release", says how.
 #
@@ -126,6 +128,22 @@ runs:
         echo "${state}"
         echo "${state}" >> "${GITHUB_OUTPUT}"
 
+    # Earlier release commits that never got their tag (a run stopped between
+    # its push and its tag): finish each before cutting this release, so
+    # semantic-release counts from their tags instead of cutting one of
+    # their versions again.
+    - name: Finish earlier unfinished releases
+      if: steps.state.outputs.state == 'release' && steps.state.outputs.unfinished != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        UNFINISHED: ${{ steps.state.outputs.unfinished }}
+      run: |
+        set -euo pipefail
+        SEMANTIC_RELEASE_REAL_GIT="$(command -v git)"
+        export SEMANTIC_RELEASE_REAL_GIT
+        PATH="${GITHUB_ACTION_PATH}/bin:${PATH}" bash "${GITHUB_ACTION_PATH}/finish-unfinished.sh"
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       if: steps.state.outputs.state == 'release'
       with:
