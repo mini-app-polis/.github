@@ -314,7 +314,7 @@ jobs:
 
       - name: Set up Node
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'node'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
 
@@ -549,7 +549,7 @@ jobs:
 
       - name: Set up Node
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'node'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
 
@@ -853,7 +853,7 @@ jobs:
           python-version: ${{ inputs.python-version }}
 
       - name: Set up Node for the extra checks
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
 
@@ -1110,7 +1110,7 @@ jobs:
       # database (README, "Extension points").
       - name: Set up Node for the extra checks
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'python' && inputs.integration-commands != ''
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
 
@@ -1133,7 +1133,7 @@ jobs:
 
       - name: Set up Node
         if: steps.plan.outputs.run == 'true' && needs.profile.outputs.family == 'node'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
 
@@ -1464,7 +1464,7 @@ jobs:
 
       - name: The read-only plan role
         if: needs.profile.outputs.family == 'terraform' && inputs.aws-plan-role-arn != ''
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ inputs.aws-plan-role-arn }}
           aws-region: ${{ inputs.aws-region }}
@@ -1485,7 +1485,7 @@ jobs:
       - name: GitHub token (read)
         id: github-token
         if: steps.app.outputs.present == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0 # zizmor: ignore[github-app]
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.3.0 # zizmor: ignore[github-app]
         with:
           client-id: ${{ secrets.TERRAFORM_PLAN_APP_CLIENT_ID }}
           private-key: ${{ secrets.TERRAFORM_PLAN_APP_PRIVATE_KEY }}

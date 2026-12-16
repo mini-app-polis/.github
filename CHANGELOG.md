@@ -1,3 +1,232 @@
+## [3.56.3](https://github.com/mini-app-polis/.github/compare/v3.56.2...v3.56.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **review:** force post_review, falling back to auto for models that refuse a forced tool call ([49dd486](https://github.com/mini-app-polis/.github/commit/49dd48626ede070d8c32967373fb306571472203))
+
+## [3.56.2](https://github.com/mini-app-polis/.github/compare/v3.56.1...v3.56.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **review:** use auto tool_choice; review models refuse a forced tool call ([d6ac0ab](https://github.com/mini-app-polis/.github/commit/d6ac0ab2fbd55d2b8979fc3983fa3f6168b8065d))
+
+## [3.56.1](https://github.com/mini-app-polis/.github/compare/v3.56.0...v3.56.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **review:** read the standards from the catalog envelope and ask for commit suggestions ([725598c](https://github.com/mini-app-polis/.github/commit/725598c18fd87350a3325e550d8891fd17fa8a9a))
+
+# [3.56.0](https://github.com/mini-app-polis/.github/compare/v3.55.0...v3.56.0) (2026-12-14)
+
+
+### Features
+
+* **agent:** read the repair budget from the organization's AGENT_REPAIR_BUDGET_USD ([e82ed9e](https://github.com/mini-app-polis/.github/commit/e82ed9e70a900d4ca0d7af82110eaa12064cd69f))
+
+# [3.55.0](https://github.com/mini-app-polis/.github/compare/v3.54.0...v3.55.0) (2026-12-14)
+
+
+### Features
+
+* **review:** answer the owner's /reviewer chat and commands on agent and promote pull requests ([5cbb01c](https://github.com/mini-app-polis/.github/commit/5cbb01c119c1620781346eb7327f60558100f92e))
+* **review:** harvest review threads and session corrections into candidate coding standards monthly ([0b9bb56](https://github.com/mini-app-polis/.github/commit/0b9bb5655e86d83a5351c226b038d2b6808e925e))
+
+# [3.54.0](https://github.com/mini-app-polis/.github/compare/v3.53.0...v3.54.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* **review:** name the reviewer in its User-Agent so the API's edge accepts it ([172b8ea](https://github.com/mini-app-polis/.github/commit/172b8ead0710bcdb4af2dfc3af8522ad767572a1))
+
+
+### Features
+
+* **review:** review agent and promote pull requests with one capped model call ([a832470](https://github.com/mini-app-polis/.github/commit/a8324707420913d04e5aa7fc81f482176a231158))
+
+# [3.53.0](https://github.com/mini-app-polis/.github/compare/v3.52.0...v3.53.0) (2026-12-14)
+
+
+### Features
+
+* **agent:** carry the task's Done when and Constraints in agent pull request bodies ([bc5e8d8](https://github.com/mini-app-polis/.github/commit/bc5e8d8a97594f955348d3e26a1aa6a67cfa5586))
+
+# [3.52.0](https://github.com/mini-app-polis/.github/compare/v3.51.2...v3.52.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **pipeline:** pass the shard count to the integration stage's plan step ([2c271fb](https://github.com/mini-app-polis/.github/commit/2c271fbe7c827c1f017e63d950fea5a8210adfe0))
+* **self-test:** keep the sharded api-service entry out of the plain entry's concurrency groups ([f81eab0](https://github.com/mini-app-polis/.github/commit/f81eab056b6f95dff788d9bf0cefad97d445b56d))
+
+
+### Features
+
+* **pipeline:** leave the promote pull request's stages to the dev push run on the same commit ([4ecb2f9](https://github.com/mini-app-polis/.github/commit/4ecb2f91b0cbda464db31aee723f68dfb35f3c52))
+* **pipeline:** let a repository shard its integration stage across parallel jobs ([d0f133a](https://github.com/mini-app-polis/.github/commit/d0f133af14383f29b4adb04cee020ecf8dab054b))
+* **pipeline:** skip the test stages on main when dev already tested the tree ([43268e5](https://github.com/mini-app-polis/.github/commit/43268e5cf3eb0804c46c437779c8bbeb5e22aaaf))
+* **pipeline:** start build and evaluate-pre beside the test stages ([d7c52c8](https://github.com/mini-app-polis/.github/commit/d7c52c81d903ff7b82de534929bbcd9105de1682))
+
+## [3.51.2](https://github.com/mini-app-polis/.github/compare/v3.51.1...v3.51.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **test:** revert the note when every stage passed ([44c38cd](https://github.com/mini-app-polis/.github/commit/44c38cdd62d8a1e6174bdf607c83c156cc1f70c1))
+
+## [3.51.1](https://github.com/mini-app-polis/.github/compare/v3.51.0...v3.51.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **test:** note when every stage passed ([35e76dd](https://github.com/mini-app-polis/.github/commit/35e76ddc6faf86f0121fc8800cb14fd151516e74))
+
+# [3.51.0](https://github.com/mini-app-polis/.github/compare/v3.50.0...v3.51.0) (2026-12-10)
+
+
+### Features
+
+* **evaluate:** evaluate the promote pull request's head commit before merge ([7d8aef5](https://github.com/mini-app-polis/.github/commit/7d8aef5db5c343007d68fe20218352f1fbe57ce3))
+
+# [3.50.0](https://github.com/mini-app-polis/.github/compare/v3.49.0...v3.50.0) (2026-12-10)
+
+
+### Features
+
+* **commons-update:** roll a library release out from the library's own release run, and detect the language in a shared workflow ([e42477c](https://github.com/mini-app-polis/.github/commit/e42477c7e7443599ef154c145c8033d870cfa51b))
+* **pipeline:** this repository calls its own pipeline, whose shared-workflows profile runs the self-test before the release ([82cee39](https://github.com/mini-app-polis/.github/commit/82cee390001becde25be9560f4bdbf0643a1bd22))
+
+# [3.49.0](https://github.com/mini-app-polis/.github/compare/v3.48.2...v3.49.0) (2026-12-10)
+
+
+### Features
+
+* **pipeline:** every repository is on the canonical pipeline ([f651d4b](https://github.com/mini-app-polis/.github/commit/f651d4b7df82312c67d88d9e70e59dc1f365de76))
+
+## [3.48.2](https://github.com/mini-app-polis/.github/compare/v3.48.1...v3.48.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **pipeline:** run terraform-prepare-commands in lint before validate ([0ccfd01](https://github.com/mini-app-polis/.github/commit/0ccfd013d8562a0f8df72ca5a190c051e541adb9))
+
+## [3.48.1](https://github.com/mini-app-polis/.github/compare/v3.48.0...v3.48.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **pipeline:** stop a stalled apt mirror holding the system-packages install ([67c6b28](https://github.com/mini-app-polis/.github/commit/67c6b28b739a839e4023d5981ae78bd94268fab2))
+
+# [3.48.0](https://github.com/mini-app-polis/.github/compare/v3.47.0...v3.48.0) (2026-12-09)
+
+
+### Features
+
+* **pipeline:** let a Python repository name system packages its tests run ([5a6768d](https://github.com/mini-app-polis/.github/commit/5a6768dcc889125474736866fc165699202dcee3))
+
+# [3.47.0](https://github.com/mini-app-polis/.github/compare/v3.46.1...v3.47.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **ci:** grant the self-test pull-requests read, which the terraform plan stage asks for ([38372ba](https://github.com/mini-app-polis/.github/commit/38372ba3a95f89f782ffe7414ebfc3c9f4ac3294))
+* **pipeline:** give a catalog's lint the whole history, as its fetch-depth meant to ([21b874f](https://github.com/mini-app-polis/.github/commit/21b874f990cb7a9eeaafbe2c70a63181ccc514d3))
+
+
+### Features
+
+* **pipeline:** add the catalog profile, whose test stages are the repository's own commands ([45849ca](https://github.com/mini-app-polis/.github/commit/45849ca0e61dbd824c2fb766c32823f08f82be72))
+* **pipeline:** add the railway-cron profile for an image that runs as Railway cron services ([a702289](https://github.com/mini-app-polis/.github/commit/a7022895c968ffc322ab7f819ff2723e39c348e1))
+* **pipeline:** build, deploy and verify several Lambda functions from one python-service ([251349e](https://github.com/mini-app-polis/.github/commit/251349e7a90d7342c1b9a01387f34d0bf4029a8b))
+* **pipeline:** carry an astro-site's Cloudflare Pages Functions in its site bundle ([bd0c4b7](https://github.com/mini-app-polis/.github/commit/bd0c4b7d4417b7dec69f073d10336f14a56c20a9))
+* **pipeline:** plan and apply terraform-infra in the pipeline, with its further roots and a post-apply evaluation ([03916cf](https://github.com/mini-app-polis/.github/commit/03916cf3de97fa6a68004518c09f783f678a506b))
+* **pipeline:** publish a python-library release to PyPI through the pypi-publish action ([5289dfd](https://github.com/mini-app-polis/.github/commit/5289dfd14117583542a20708445a596726751f40))
+* **pipeline:** run a repository's own contract suite in the contract stage ([527c04b](https://github.com/mini-app-polis/.github/commit/527c04bf6fa604983caecd5c64819ff9179ec460))
+
+## [3.46.1](https://github.com/mini-app-polis/.github/compare/v3.46.0...v3.46.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **pipeline:** build and deploy a release with its own version, not the one before ([8c3ecfc](https://github.com/mini-app-polis/.github/commit/8c3ecfcfa9a1f95c0cc94391425d9b8458111964))
+
+# [3.46.0](https://github.com/mini-app-polis/.github/compare/v3.45.0...v3.46.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** put website-astro-software, website-astro-wcs and website-astro-wcsmn on the pipeline ([be79c0e](https://github.com/mini-app-polis/.github/commit/be79c0e644633b733f3736c9e41a7440f45d432d))
+
+# [3.45.0](https://github.com/mini-app-polis/.github/compare/v3.44.0...v3.45.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** put evaluator-cog, rotator-cog, task-manager-cog, task-refiner-cog, transcription-cog and wiki-curator-cog on the pipeline ([6db2505](https://github.com/mini-app-polis/.github/commit/6db25056e74ae9a07180dd40cca6a71d4dbbd7c1))
+
+# [3.44.0](https://github.com/mini-app-polis/.github/compare/v3.43.0...v3.44.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** expose published, version and deployed as pipeline.yml outputs, for a caller's jobs after the pipeline ([8105a77](https://github.com/mini-app-polis/.github/commit/8105a77284a837c608a15ff45611b64290658b04))
+
+# [3.43.0](https://github.com/mini-app-polis/.github/compare/v3.42.0...v3.43.0) (2026-12-02)
+
+
+### Features
+
+* **pipeline:** put api-deejaytools, api-kaianolevine-com and deejaytools-com on the pipeline as canaries, one per deploy target ([d423a7d](https://github.com/mini-app-polis/.github/commit/d423a7d9809fa2276ba5201029e5c9e612bbac50))
+
+# [3.42.0](https://github.com/mini-app-polis/.github/compare/v3.41.0...v3.42.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deploy:** let actionlint accept the deploy stage's $/ reference to the railway-cli action ([e5eb0f8](https://github.com/mini-app-polis/.github/commit/e5eb0f8e77db3ece30aff11c0e23fe1eda56167f))
+
+
+### Features
+
+* **deploy:** deploy an api-service by uploading its commit to Railway, which builds it, since pulling a private GHCR image needs Railway Pro ([c9b3718](https://github.com/mini-app-polis/.github/commit/c9b37180d602d06b87d874e077ddc366350aa0c9))
+
+# [3.41.0](https://github.com/mini-app-polis/.github/compare/v3.40.0...v3.41.0) (2026-12-01)
+
+
+### Features
+
+* **pipeline:** per-environment site build values, integration-commands, SOURCE_COMMIT for image builds, and a unit stage that leaves testpaths' integration suite out ([a133dfa](https://github.com/mini-app-polis/.github/commit/a133dfaf8d80e8ef0139d4ab1a9e26479e551f24))
+
+# [3.40.0](https://github.com/mini-app-polis/.github/compare/v3.39.1...v3.40.0) (2026-12-01)
+
+
+### Features
+
+* **pipeline:** add pipeline.yml, the one workflow a repository calls, and skip a Lambda's development deploy and verify when it has no development function ([1a94583](https://github.com/mini-app-polis/.github/commit/1a945832eb64f919c1cee8c01831c0b5df18db41))
+
+## [3.39.1](https://github.com/mini-app-polis/.github/compare/v3.39.0...v3.39.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **required:** call security.yml from .github by name, since a ruleset workflow resolves $/ to the target repository ([f44b9bf](https://github.com/mini-app-polis/.github/commit/f44b9bf8c87ced95e046f360bb0e5d4b752a3fd7))
+
+# [3.39.0](https://github.com/mini-app-polis/.github/compare/v3.38.2...v3.39.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **build:** read a dynamic Python version from the file hatch's version path names ([77c61c8](https://github.com/mini-app-polis/.github/commit/77c61c8b5772b121dd8c341b72c73c272bf033a3))
+* **deploy-tooling:** override ws to 8.23 under wrangler for GHSA-37g9-w4hg-h9qr ([3481651](https://github.com/mini-app-polis/.github/commit/34816511e58e907f977d1fce7b76eb58ce678e06))
+* **deploy-tooling:** override ws to 8.23 under wrangler for GHSA-37g9-w4hg-h9qr ([e861346](https://github.com/mini-app-polis/.github/commit/e861346d912b9dbc5118d5ecd47f40e7d1a08776))
+
+
+### Features
+
+* **pipeline:** list watcher-cog in on_pipeline as the canary moves onto the canonical pipeline ([f0ae7b4](https://github.com/mini-app-polis/.github/commit/f0ae7b44f97e35c709f3c6958d30cc1be579730f))
+
 # [3.33.0](https://github.com/mini-app-polis/.github/compare/v3.32.1...v3.33.0) (2026-11-18)
 
 
