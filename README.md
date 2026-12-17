@@ -1014,6 +1014,45 @@ OIDC role), whatever its profile. In `pipeline.yml`:
 `evaluate-post` needs `verify` and runs only when it reports `verified`
 `true` (or `skipped`); see Evaluation stages.
 
+### Release-check stage
+
+`verify` shows that development runs this build; `release-check` shows that
+the build works there. It is a python-service stage, run on a push to dev
+after `verify` passes, for a repository that passes `release-check-commands`
+and has a development function (`lambda-function-name-development`, or
+`function-name-development` in `lambda-functions`). Any other repository
+skips it.
+
+The stage (`stages-release-check.yml`) checks out the commit, sets up the
+fleet's uv and Python, assumes `release-check-role-arn` when one is given,
+and runs the commands with `RELEASE_CHECK_ENVIRONMENT` (development),
+`RELEASE_CHECK_FUNCTION_NAME`, `RELEASE_CHECK_FUNCTIONS` and `AWS_REGION` in
+their environment. What the commands do is the repository's own. The
+fleet's rule (infra README, "Development environment for a cog") is that they
+invoke the development function on checked-in fixtures, touch no production
+data, make one real external call on the success path, and leave negative
+paths to mocked tests.
+
+It reports and never blocks. A failure fails the job, so the dev push run
+and the promotion pull request's checks show it, and the Discord errors
+channel is told. No ruleset requires the job and nothing after it waits on
+it, so the promotion can still merge. The result is also written as the
+commit status `pipeline/release-check (development)`.
+
+```yaml
+    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3
+    with:
+      profile: python-service
+      # ...
+      lambda-function-name-development: ${{ vars.AWS_FUNCTION_NAME_DEVELOPMENT }}
+      release-check-role-arn: ${{ vars.AWS_RELEASE_CHECK_ROLE_ARN }}
+      release-check-commands: uv run pytest tests/release_check
+```
+
+The self-test runs the stage with `target: fake`: once with commands that
+pass and check the environment they are given, and once with commands that
+fail, which must be read as failed.
+
 ### Publishing a Python library
 
 A `python-library` is deployed by publishing its release to PyPI, and that

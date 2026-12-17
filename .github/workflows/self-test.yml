@@ -779,10 +779,60 @@ jobs:
           check terraform-infra "${NONE}" python/pip
           exit "${failed}"
 
+  # The release-check stage with `target: fake`: no role, no post, no
+  # status. One run whose commands pass and see the environment the stage
+  # promises them, one whose commands fail (expect-failure keeps the run
+  # green), and a job that checks each was read as it should be.
+  release-check-pass:
+    uses: $/.github/workflows/stages-release-check.yml
+    permissions:
+      contents: read
+      statuses: write
+      id-token: write
+    with:
+      target: fake
+      function-name: self-test-dev
+      aws-region: us-east-1
+      commands: |
+        test "${RELEASE_CHECK_ENVIRONMENT}" = development
+        test "${RELEASE_CHECK_FUNCTION_NAME}" = self-test-dev
+        test "${AWS_REGION}" = us-east-1
+        uv --version
+
+  release-check-failure:
+    uses: $/.github/workflows/stages-release-check.yml
+    permissions:
+      contents: read
+      statuses: write
+      id-token: write
+    with:
+      target: fake
+      expect-failure: true
+      function-name: self-test-dev
+      commands: exit 1
+
+  release-check:
+    name: release check decision
+    if: always()
+    needs: [release-check-pass, release-check-failure]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: A passing check passes and a failing one fails
+        env:
+          PASS: ${{ needs.release-check-pass.outputs.passed }}
+          FAIL: ${{ needs.release-check-failure.outputs.passed }}
+        run: |
+          set -euo pipefail
+          echo "passing commands: ${PASS}; failing commands: ${FAIL}"
+          [ "${PASS}" = true ] || { echo "::error::The passing release check did not pass."; exit 1; }
+          [ "${FAIL}" = false ] || { echo "::error::The failing release check was not read as failed."; exit 1; }
+
   gate:
     name: gate
     if: always()
-    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, review-script, evaluate, fixture-workflows, fixture, detect-language]
+    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, review-script, evaluate, fixture-workflows, fixture, detect-language, release-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
