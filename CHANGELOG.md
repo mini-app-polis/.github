@@ -1,3 +1,16 @@
+# [3.58.0](https://github.com/mini-app-polis/.github/compare/v3.57.0...v3.58.0) (2026-12-17)
+
+
+### Bug Fixes
+
+* **release-check:** keep the self-test's planned failure green, as verify does ([0bc52a6](https://github.com/mini-app-polis/.github/commit/0bc52a6237d72ab87369430af5998571013f94da))
+* **workflow-checks:** let actionlint read the release-check stage's $/ references ([8bf30c8](https://github.com/mini-app-polis/.github/commit/8bf30c8b4c6b9b4491614aa3c6c82a06f6b64165))
+
+
+### Features
+
+* **pipeline:** add a development release-check stage for python-service ([f1ad041](https://github.com/mini-app-polis/.github/commit/f1ad041e91dfd34c1b3090b41e58ff91d215372a))
+
 # [3.57.0](https://github.com/mini-app-polis/.github/compare/v3.56.4...v3.57.0) (2026-12-16)
 
 
