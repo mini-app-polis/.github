@@ -1,0 +1,216 @@
+# The pipeline's `release-check` stage: after `verify` has shown that
+# development runs this build, run the repository's own release check
+# against it, to show the release works and not only that it is deployed
+# (README, "Release-check stage").
+#
+# python-service only, on a push to dev, and only when the repository passes
+# `release-check-commands` and has a development function. The commands run
+# from the checkout with the fleet's uv and Python, as the development
+# function's release-check role, with these in their environment:
+#
+#   RELEASE_CHECK_ENVIRONMENT      development
+#   RELEASE_CHECK_FUNCTION_NAME    the development function (single function)
+#   RELEASE_CHECK_FUNCTIONS        lambda-functions as passed (several)
+#   AWS_REGION                     the functions' region
+#
+# What the commands do is the repository's: as a rule they invoke the
+# development function on checked-in fixtures, with one real external call
+# on the success path and no production data (infra README, "Development
+# environment for a cog").
+#
+# It reports and never blocks. A failure fails this job, so the dev push
+# run, and the promotion pull request whose checks show it, carry a failed
+# check, and the Discord errors channel is told; but no ruleset requires
+# this job, and nothing after it waits on it. The result is also recorded
+# as a commit status, context "pipeline/release-check (development)".
+#
+# `target: fake` is for this repository's self-test: no role is assumed,
+# nothing is posted and no status is written; the commands still run. With
+# `expect-failure` the commands are meant to fail: the job shows green and
+# its `passed` output says false.
+#
+# pipeline.yml calls this as one job after `verify`:
+#
+#   jobs:
+#     release-check:
+#       needs: [verify]
+#       uses: mini-app-polis/.github/.github/workflows/stages-release-check.yml@v3
+#       with:
+#         commands: uv run pytest tests/release_check
+#         aws-role-arn: ${{ vars.AWS_RELEASE_CHECK_ROLE_ARN }}
+#         aws-region: ${{ vars.AWS_REGION }}
+#         function-name: ${{ vars.AWS_FUNCTION_NAME_DEVELOPMENT }}
+#       secrets:
+#         discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
+#
+# The caller grants contents: read, statuses: write (the record) and
+# id-token: write (the role).
+
+name: stages-release-check
+
+on:
+  workflow_call:
+    inputs:
+      commands:
+        description: "The shell commands that run the repository's release check, from the checkout."
+        type: string
+        required: true
+      environment:
+        description: "Where the check runs. Only development today."
+        type: string
+        default: "development"
+      aws-role-arn:
+        description: "The role the commands run as: one that may invoke the development function(s). Empty: none is assumed."
+        type: string
+        default: ""
+      aws-region:
+        description: "The functions' region."
+        type: string
+        default: ""
+      function-name:
+        description: "The development function, for a repository with one."
+        type: string
+        default: ""
+      functions:
+        description: "lambda-functions as the pipeline was given it, for a repository with several."
+        type: string
+        default: ""
+      python-version:
+        description: "The Python the commands run with."
+        type: string
+        default: "3.14"
+      sha:
+        description: "The commit the record is written on. Empty: the commit of this run."
+        type: string
+        default: ""
+      timeout-minutes:
+        description: "How long the commands may take."
+        type: number
+        default: 15
+      target:
+        description: "live, or fake: the self-test's. Consumers leave it."
+        type: string
+        default: "live"
+      expect-failure:
+        description: "fake only: the commands are meant to fail; the job shows green and `passed` reports the failure. Consumers leave it."
+        type: boolean
+        default: false
+    secrets:
+      discord-webhook-url:
+        description: "The Discord errors channel's webhook (the fleet's DISCORD_WEBHOOK_URL_ERRORS). Without it a failure still fails, and says it could not post."
+        required: false
+    outputs:
+      passed:
+        description: "true when the commands passed."
+        value: ${{ jobs.release-check.outputs.passed }}
+
+permissions:
+  contents: read
+
+jobs:
+  release-check:
+    name: release check (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      statuses: write
+      id-token: write
+    outputs:
+      passed: ${{ steps.check.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.sha || github.sha }}
+
+      - name: Set up uv
+        uses: $/.github/actions/setup-uv
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Assume the release-check role
+        if: inputs.target == 'live' && inputs.aws-role-arn != ''
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      # Let through here, so the Discord post and the record below still
+      # run; the last step fails the job when the check failed.
+      - name: The repository's release check
+        id: check
+        continue-on-error: true
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        env:
+          COMMANDS: ${{ inputs.commands }}
+          UV_PYTHON: ${{ inputs.python-version }}
+          RELEASE_CHECK_ENVIRONMENT: ${{ inputs.environment }}
+          RELEASE_CHECK_FUNCTION_NAME: ${{ inputs.function-name }}
+          RELEASE_CHECK_FUNCTIONS: ${{ inputs.functions }}
+          AWS_REGION: ${{ inputs.aws-region }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_CHECK_FUNCTION_NAME}" ] && [ -z "${RELEASE_CHECK_FUNCTIONS}" ]; then
+            echo "::notice::No development function named: the commands run without one."
+          fi
+          bash -euo pipefail -c "${COMMANDS}"
+
+      # Not posting is a warning, not a second failure: the job fails either way.
+      - name: Tell the Discord errors channel
+        if: always() && steps.check.outcome == 'failure' && inputs.target == 'live'
+        env:
+          WEBHOOK: ${{ secrets.discord-webhook-url }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK}" ]; then
+            echo "::warning::No discord-webhook-url: the errors channel was not told. Pass DISCORD_WEBHOOK_URL_ERRORS as the stage's secret."
+            exit 0
+          fi
+          content="$(printf '**release check failed**: %s at %s in %s. It reports only; the promotion is not blocked.\n%s' \
+            "${GITHUB_REPOSITORY}" "${GITHUB_SHA:0:12}" "${ENVIRONMENT}" "${RUN_URL}")"
+          if jq -cn --arg c "${content:0:1900}" '{content: $c, allowed_mentions: {parse: []}}' \
+              | curl -sS --fail-with-body --retry 3 --retry-all-errors --max-time 30 \
+                  -H "Content-Type: application/json" --data-binary @- "${WEBHOOK}" > /dev/null; then
+            echo "Posted to the errors channel."
+          else
+            echo "::warning::The post to the Discord errors channel failed."
+          fi
+
+      - name: Record the result on the commit
+        if: always() && inputs.target == 'live' && (steps.check.outcome == 'success' || steps.check.outcome == 'failure')
+        env:
+          TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.check.outcome }}
+          CONTEXT: pipeline/release-check (${{ inputs.environment }})
+          SHA: ${{ inputs.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "${OUTCOME}" = success ]; then
+            state=success; description="The release check passed."
+          else
+            state=failure; description="The release check failed (reports only, does not block)."
+          fi
+          jq -cn --arg state "${state}" --arg context "${CONTEXT}" --arg description "${description}" --arg url "${RUN_URL}" \
+            '{state: $state, context: $context, description: $description, target_url: $url}' \
+            | curl -sS --fail-with-body --retry 5 --retry-all-errors --max-time 30 \
+                -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                --data-binary @- "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/statuses/${SHA}" > /dev/null
+          echo "${CONTEXT} on ${SHA}: ${state}"
+
+      # In the self-test's planned failure (fake target, expect-failure) the
+      # check fails as it would live, but the job shows green, so the
+      # self-test's run and the pull request's checks stay green; `passed`
+      # still reports the failure for the self-test to prove. Anywhere else
+      # a failed check fails the job.
+      - name: Fail when the release check failed
+        if: always() && steps.check.outcome != 'success' && !(inputs.target == 'fake' && inputs.expect-failure)
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          echo "::error title=release check failed::The release check's commands ended ${OUTCOME}. It reports only: the promotion is not blocked."
+          exit 1

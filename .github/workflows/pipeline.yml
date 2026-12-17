@@ -36,7 +36,10 @@
 #                       (a python-library's own publish job then puts the
 #                       release on PyPI: README, "Publishing a Python library")
 #   push to dev         deploy to development, verify; the tree the stages
-#                       tested is recorded on the commit (mark-tested)
+#                       tested is recorded on the commit (mark-tested);
+#                       python-service with release-check-commands and a
+#                       development function: release-check after verify,
+#                       which reports and never blocks
 #   push to main        from a promote: no stages when the dev run on the
 #   (promote)           merge's dev parent passed them on this tree under
 #                       this pipeline (tested); build and the rest as ever
@@ -282,6 +285,15 @@ on:
         default: ""
       lambda-function-name-development:
         description: "python-service: the development function. Empty: there is none, and deploy and verify skip development."
+        type: string
+        default: ""
+      # stages-release-check.yml
+      release-check-commands:
+        description: "python-service: the shell commands that run the repository's release check against the development function, after verify on a push to dev (README, \"Release-check stage\"). Empty: no release check."
+        type: string
+        default: ""
+      release-check-role-arn:
+        description: "python-service: the role the release check runs as, one that may invoke the development function(s) (infra's cog-worker module). Empty: none is assumed."
         type: string
         default: ""
       railway-service:
@@ -718,6 +730,33 @@ jobs:
       npm-registry: ${{ inputs.npm-registry }}
     secrets:
       cloudflare-api-token: ${{ secrets.CLOUDFLARE_PAGES_API_TOKEN }}
+      discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
+
+  # The repository's own check that the development release works, once
+  # verify has shown development runs it. Reports only: no ruleset requires
+  # it and nothing waits on it, so a failure shows as a failed check on the
+  # dev push run and the promotion pull request, and does not block.
+  release-check:
+    needs: [verify]
+    if: >-
+      always() && needs.verify.result == 'success' &&
+      github.ref == 'refs/heads/dev' && github.event_name == 'push' &&
+      inputs.profile == 'python-service' && inputs.release-check-commands != '' &&
+      (inputs.lambda-function-name-development != '' || inputs.lambda-functions != '')
+    permissions:
+      contents: read
+      statuses: write
+      id-token: write
+    uses: $/.github/workflows/stages-release-check.yml
+    with:
+      commands: ${{ inputs.release-check-commands }}
+      environment: development
+      aws-role-arn: ${{ inputs.release-check-role-arn }}
+      aws-region: ${{ inputs.aws-region }}
+      function-name: ${{ inputs.lambda-function-name-development }}
+      functions: ${{ inputs.lambda-functions }}
+      python-version: ${{ inputs.python-version }}
+    secrets:
       discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
 
   evaluate-post:
