@@ -7,7 +7,8 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       Reviews the promote pull request (dev into main) named by the
       environment against the standards; others are not reviewed. A
       promote whose changes are only dependency updates, documentation or
-      generated files is skipped with a one-line note and no model call. Otherwise one request to the model API, with the
+      generated files is skipped with a one-line note and no model call.
+      Otherwise one request to the model API, with the
       standards' reviewer instructions and the repository's file map as a
       cached prefix and the diff with the changed files in full after it,
       returns structured findings, posted as one GitHub review: each ERROR
