@@ -1,3 +1,10 @@
+# [3.60.0](https://github.com/mini-app-polis/.github/compare/v3.59.0...v3.60.0) (2026-12-18)
+
+
+### Features
+
+* **pipeline:** trade GitHub OIDC for a Doppler token in terraform-infra with doppler-identity ([06fbd0d](https://github.com/mini-app-polis/.github/commit/06fbd0db47e14aa4ceee1cb1f4f3dc51f15162c9))
+
 # [3.59.0](https://github.com/mini-app-polis/.github/compare/v3.58.0...v3.59.0) (2026-12-18)
 
 
