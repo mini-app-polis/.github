@@ -4,9 +4,13 @@
 # lists the commands instead, one per line.
 #
 # Environment: PYTHON_VERSION, PYTEST_ARGS, TYPECHECK (may be empty),
-# TF_DIR (may be empty), STAGE (all, lint, unit or integration; empty is
+# TF_DIR (may be empty), GITHUB_REF and GITHUB_BASE_REF (as Actions sets
+# them; on main or a pull request into main the lint stage also refuses a
+# lock that takes one of the fleet's libraries from git), STAGE (all, lint, unit or integration; empty is
 # all), and LOG, the file every check's output is also written to.
 set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 STAGE="${STAGE:-all}"
 case "${STAGE}" in
@@ -28,6 +32,12 @@ if [ "${lint}" = true ]; then
   # The test stages need no separate check: `uv sync --locked` below
   # refuses a stale lock too.
   checks+=("uv lock --check")
+  # A consumer's dev may take one of the fleet's libraries from git, to
+  # test a change before the library is released; main, and a pull request
+  # into main, may not.
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${GITHUB_BASE_REF:-}" = main ]; then
+    checks+=("bash ${HERE}/dev-source-guard.sh uv.lock")
+  fi
 fi
 checks+=("uv sync --locked --all-extras --python ${PYTHON_VERSION}")
 if [ "${lint}" = true ]; then

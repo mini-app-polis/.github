@@ -1131,6 +1131,31 @@ deployment branch, as every repository on the pipeline has. The library's
 no `verifyConditionsCmd` that exchanges a token, since `release` runs in
 `pipeline.yml`, which PyPI does not trust.
 
+### Testing a library change before it is released
+
+A change to one of the fleet's libraries (common-python-utils, identity) can
+be used from a consumer's `dev` as soon as it is on the library's `dev`,
+with no release in between. The consumer takes the library from git on its
+`dev`, in `pyproject.toml`:
+
+```toml
+[tool.uv.sources]
+miniapppolis-common-utils = { git = "https://github.com/mini-app-polis/common-python-utils", branch = "dev" }
+```
+
+then `uv lock` (and `uv lock --upgrade-package miniapppolis-common-utils`
+for each later library commit). The consumer's dependency, extras and range
+stay as they are: uv takes the git source in place of PyPI and does not hold
+it to the range. Once the library is released, the entry comes out and
+`uv lock` goes back to PyPI.
+
+python-checks refuses a `uv.lock` that takes a `miniapppolis-*` package from
+git on `main` or on a pull request into `main` (`dev-source-guard.sh`,
+proved by `scripts/test-dev-source-guard.sh`), so an entry left in stops the
+promote pull request rather than shipping an unreleased library. While the
+entry is in, commons-update leaves that consumer alone: its lock does not
+take the library from PyPI.
+
 ### Evaluation stages
 
 `stages-evaluate.yml` is every evaluation stage, chosen by `phase`. Each asks
@@ -1460,7 +1485,7 @@ reports holds a pull request open for good.
   stand-in serving another version, time out, fail its job, post to the
   stand-in Discord and record the release as not verified. `verify decision
   check` runs `scripts/test-verify-decision.sh`. `pypi publish check` runs
-  `scripts/test-pypi-publish.sh`. `pages functions check` runs
+  `scripts/test-pypi-publish.sh` and `scripts/test-dev-source-guard.sh`. `pages functions check` runs
   `scripts/test-pages-functions.sh`, `lambda functions check` runs
   `scripts/test-lambda-functions.sh`, `several functions check` builds
   `fixtures/python-service-multi` with two functions and requires one zip

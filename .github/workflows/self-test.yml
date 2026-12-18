@@ -424,6 +424,10 @@ jobs:
           persist-credentials: false
       - name: Every identify, running and token-exchange case decides as it should
         run: bash scripts/test-pypi-publish.sh
+      # python-checks' refusal of a library taken from git on main: a
+      # consumer's dev may test an unreleased library commit, main may not.
+      - name: A library taken from git is refused on main, and allowed on dev
+        run: bash scripts/test-dev-source-guard.sh
 
   # The version a release run builds: the one the release stage would cut,
   # worked out and written as the build and deploy stages do, case by case.
