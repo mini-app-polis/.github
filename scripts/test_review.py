@@ -43,18 +43,16 @@ def changed(name: str, patch: str = "@@ -1 +1 @@\n-a\n+b") -> dict:
 
 
 class Classify(unittest.TestCase):
-    def test_promote_and_agent_pull_requests_are_reviewed(self) -> None:
+    def test_promote_and_agent_pull_requests(self) -> None:
         self.assertEqual(review.classify(pr("main", "dev"), REPO), "promote")
-        self.assertEqual(review.classify(pr("dev", "agent/mini-1-abc", draft=True), REPO), "agent")
+        self.assertEqual(review.classify(pr("dev", "agent/mini-1-abc"), REPO), "agent")
 
-    def test_a_merged_agent_pull_request_is_one_for_the_dry_run(self) -> None:
-        self.assertIsNone(review.classify(pr("dev", "agent/x"), REPO))
-        self.assertEqual(review.classify(pr("dev", "agent/x"), REPO, merged=True), "agent")
+    def test_an_agent_pull_request_is_one_draft_or_not(self) -> None:
+        self.assertEqual(review.classify(pr("dev", "agent/x", draft=True), REPO), "agent")
 
     def test_others_are_not(self) -> None:
         for case in (
             pr("dev", "feature"),
-            pr("dev", "agent/x", draft=False),
             pr("main", "dev", repo="someone/fork"),
             pr("main", "release"),
         ):
@@ -212,13 +210,54 @@ class Compose(unittest.TestCase):
 
     def test_inline_comments_with_severity_rule_and_suggestion(self) -> None:
         body, comments = self.compose()
-        self.assertEqual(len(comments), 2)
+        self.assertEqual(len(comments), 3)
         self.assertEqual(comments[0]["line"], 12)
         self.assertIn("**WARN** · CODE-001", comments[0]["body"])
         self.assertIn("```suggestion\nretries = 3\n```", comments[0]["body"])
         self.assertEqual((comments[1]["start_line"], comments[1]["line"]), (12, 14))
-        self.assertIn("Not in the diff.", body)
         self.assertNotIn("Filtered.", body + json.dumps(comments))
+
+    def test_a_finding_outside_the_diff_is_a_file_thread_that_keeps_its_suggestion(self) -> None:
+        self.review_input = {**self.review_input, "findings": [
+            {"path": "src/a.py", "line": 99, "start_line": 98, "severity": "ERROR", "rule": "general",
+             "message": "Not in the diff.", "suggestion": "x = 1\ny = 2"},
+        ]}
+        body, comments = self.compose()
+        self.assertEqual(comments, [{
+            "path": "src/a.py", "subject_type": "file",
+            "body": "**ERROR** · general · lines 98-99, outside the diff\n\nNot in the diff."
+                    "\n\nSuggested lines 98-99:\n\n```\nx = 1\ny = 2\n```",
+        }])
+        self.assertNotIn("Not in the diff.", body)
+        self.assertIn("holds the promote until it is resolved", body)
+
+    def test_info_and_findings_on_unchanged_files_go_in_the_body(self) -> None:
+        self.review_input = {**self.review_input, "findings": [
+            {"path": "src/a.py", "line": 12, "severity": "INFO", "rule": "general", "message": "A note."},
+            {"path": "src/other.py", "line": 3, "severity": "WARN", "rule": "general", "message": "Elsewhere."},
+        ]}
+        body, comments = self.compose(allowed={"ERROR", "WARN", "INFO"})
+        self.assertEqual(comments, [])
+        self.assertIn("### Notes", body)
+        self.assertIn("- `src/a.py:12` **INFO** · general: A note.", body)
+        self.assertIn("- `src/other.py:3` **WARN** · general: Elsewhere.", body)
+        self.assertNotIn("holds the promote", body)
+
+    def test_an_empty_suggestion_is_no_suggestion_block(self) -> None:
+        self.review_input = {**self.review_input, "findings": [
+            {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "general", "message": "Wordy.", "suggestion": ""},
+        ]}
+        _, comments = self.compose()
+        self.assertNotIn("```suggestion", comments[0]["body"])
+
+    def test_only_error_threads_are_said_to_hold_the_promote(self) -> None:
+        self.review_input = {**self.review_input, "findings": [
+            {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "general", "message": "Name it."},
+        ]}
+        body, comments = self.compose()
+        self.assertEqual(len(comments), 1)
+        self.assertNotIn("holds the promote", body)
+        self.assertIn("WARN threads are resolved already", body)
 
     def test_the_summary_carries_task_checks_and_walkthrough(self) -> None:
         body, _ = self.compose(reviewed_from=LAST)
@@ -226,7 +265,7 @@ class Compose(unittest.TestCase):
         self.assertIn("**Failing checks:**\n- unit", body)
         self.assertIn("| `src/a.py` | retry / loop |", body)
         self.assertIn("Reviewed from `aaaaaaa`", body)
-        self.assertIn("blocks nothing", body)
+        self.assertNotIn("blocks nothing", body)
 
     def test_unreadable_checks_say_so_and_promotes_carry_no_task(self) -> None:
         body, _ = self.compose(kind="promote", failing=None)
@@ -264,6 +303,19 @@ class Fakes(unittest.TestCase):
 
     def fake_http(self, method, url, *, headers=None, body=None, timeout=60):
         self.calls.append((method, url, body))
+        if url.endswith("/graphql"):
+            if "resolveReviewThread" in body["query"]:
+                return {"data": {"resolveReviewThread": {"thread": {"id": body["variables"]["id"]}}}}
+            return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+                {"id": "T-warn", "isResolved": False, "comments": {"nodes": [
+                    {"body": "**WARN** · general\n\nHm.", "pullRequestReview": {"databaseId": 55}}]}},
+                {"id": "T-error", "isResolved": False, "comments": {"nodes": [
+                    {"body": "**ERROR** · general\n\nNo.", "pullRequestReview": {"databaseId": 55}}]}},
+                {"id": "T-old", "isResolved": False, "comments": {"nodes": [
+                    {"body": "**WARN** · general\n\nOld.", "pullRequestReview": {"databaseId": 54}}]}},
+            ]}}}}}
+        if method == "POST" and url.endswith("/pulls/7/reviews"):
+            return {"id": 55}
         if url.endswith("/pulls/7"):
             return self.pr
         if "/pulls/7/files" in url:
@@ -322,12 +374,16 @@ class Run(Fakes):
         self.assertEqual(record["findings"], {"error": 0, "warn": 1, "info": 0})
         self.assertAlmostEqual(record["cost_usd"], (100 * 2 + 50 * 10) / 1e6)
 
-    def test_an_agent_pull_request_uses_the_agent_model_and_its_task(self) -> None:
-        self.pr = pr("dev", "agent/x", draft=True, body="### Done when\n\nShip it.\n\n### Constraints\n\nSmall.")
+    def test_the_reviews_warn_threads_are_resolved_and_its_errors_left_open(self) -> None:
         self.assertEqual(self.go(), 0)
-        model_call = [b for m, u, b in self.calls if "anthropic" in u][0]
-        self.assertEqual(model_call["model"], "large")
-        self.assertIn("Ship it.", model_call["messages"][0]["content"])
+        resolved = [b["variables"]["id"] for m, u, b in self.calls
+                    if u.endswith("/graphql") and "resolveReviewThread" in b["query"]]
+        self.assertEqual(resolved, ["T-warn"])
+
+    def test_an_agent_pull_request_is_not_reviewed(self) -> None:
+        self.pr = pr("dev", "agent/x", body="### Done when\n\nShip it.\n\n### Constraints\n\nSmall.")
+        self.assertEqual(self.go(), 0)
+        self.assertFalse([c for c in self.calls if c[0] == "POST"])
 
     def test_a_dependency_only_promote_is_skipped_with_a_note_and_no_model_call(self) -> None:
         self.files = [changed("uv.lock"), changed("facts.json")]

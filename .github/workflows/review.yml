@@ -1,14 +1,14 @@
 # The pull request reviewer (ecosystem-standards ADR-0019): one capped
-# model call per review of an agent pull request (a draft into dev from an
-# agent/ branch) or a promote pull request (dev into main), posted as one
-# GitHub review. Others are not reviewed. pipeline.yml calls it on a pull
-# request's run; scripts/review.py is the review (README, "The pull request
-# reviewer").
+# model call per review of a promote pull request (dev into main), posted as
+# one GitHub review. Others are not reviewed. pipeline.yml calls it on a
+# pull request's run; scripts/review.py is the review (README, "The pull
+# request reviewer").
 #
-# Advisory only. It posts comments and blocks nothing: it is not a required
-# check, and the job continues on error, so a failed review leaves the pull
-# request's checks as they were. Agent pull requests stay drafts and
-# promotes are never held.
+# It blocks through its findings, not its check. Each ERROR and WARN is a
+# review thread, and the main ruleset requires conversations resolved before
+# a merge, so an open finding holds the promote until it is resolved. The
+# job itself is not a required check and continues on error, so a failed
+# review leaves the pull request's checks as they were.
 #
 # What it reads, all the organization's, synced from Doppler:
 #   secrets   REVIEWER_API_KEY (records runs and reads the month's spend and
@@ -60,9 +60,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      ((github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev') ||
-       (github.event.pull_request.base.ref == 'dev' && startsWith(github.event.pull_request.head.ref, 'agent/') &&
-        github.event.pull_request.draft))
+      github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true

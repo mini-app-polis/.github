@@ -7,7 +7,8 @@
 # belongs there, majors included: a major big enough to matter usually
 # fails the tests, and one that does not gets its real-world trial on `dev`
 # before the manual merge to `main`. In practice the pull requests this
-# lands are Dependabot's, since people push to `dev` directly.
+# lands are Dependabot's, the dependency fixes and the agent's, since
+# people push to `dev` directly.
 #
 # It runs when a pull request's CI finishes (the consumer triggers it on
 # `workflow_run` for each of its pull_request workflows) and merges only
