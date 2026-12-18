@@ -212,6 +212,10 @@ on:
         description: "terraform-infra: shell commands run from the checkout before init, for files the configuration reads that are not committed."
         type: string
         default: ""
+      doppler-identity:
+        description: "terraform-infra: a Doppler service account identity whose short-lived token, traded for GitHub's OIDC token, replaces any DOPPLER_TOKEN line of the environment's credentials. Empty: the lines alone."
+        type: string
+        default: ""
       terraform-apply-followup-commands:
         description: "terraform-infra: shell commands run after a successful apply of terraform-dir, with TF_PLAN_JSON and TF_STATE_JSON naming the applied plan and the state as JSON. A failure warns and never fails the deploy."
         type: string
@@ -1136,6 +1140,7 @@ jobs:
           TF_DIR: ${{ inputs.terraform-dir || '.' }}
           ROOTS: ${{ inputs.terraform-roots }}
           APPLY_ENV: ${{ secrets.TERRAFORM_APPLY_ENV }}
+          DOPPLER_IDENTITY: ${{ inputs.doppler-identity }}
           APP_TOKEN: ${{ steps.github-token.outputs.token }}
           GH_TOKEN: ${{ github.token }}
           FOLLOWUP: ${{ inputs.terraform-apply-followup-commands }}
@@ -1152,6 +1157,24 @@ jobs:
             export "${line?}"
           done <<< "${APPLY_ENV}"
           unset APPLY_ENV
+          # A Doppler identity, when given, replaces any DOPPLER_TOKEN from
+          # the environment's lines with a short-lived token traded for
+          # GitHub's OIDC token, so no Doppler token need be stored.
+          if [ -n "${DOPPLER_IDENTITY}" ]; then
+            jwt="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https://api.doppler.com" | jq -r .value)"
+            echo "::add-mask::${jwt}"
+            DOPPLER_TOKEN="$(jq -n --arg identity "${DOPPLER_IDENTITY}" --arg token "${jwt}" '{identity: $identity, token: $token}' \
+              | curl -fsS -X POST https://api.doppler.com/v3/auth/oidc -H "Content-Type: application/json" --data-binary @- \
+              | jq -r .token)"
+            unset jwt
+            if [ -z "${DOPPLER_TOKEN}" ] || [ "${DOPPLER_TOKEN}" = "null" ]; then
+              echo "::error::Doppler gave no token for the doppler-identity input."
+              exit 1
+            fi
+            echo "::add-mask::${DOPPLER_TOKEN}"
+            export DOPPLER_TOKEN
+          fi
           if [ -n "${APP_TOKEN}" ]; then export GITHUB_TOKEN="${APP_TOKEN}"; fi
           unset APP_TOKEN
           labels=""
