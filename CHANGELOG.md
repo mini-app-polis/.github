@@ -1,3 +1,10 @@
+# [3.59.0](https://github.com/mini-app-polis/.github/compare/v3.58.0...v3.59.0) (2026-12-18)
+
+
+### Features
+
+* **python-checks:** refuse a fleet library taken from git on main, so a consumer's dev can test an unreleased library commit ([78b0a66](https://github.com/mini-app-polis/.github/commit/78b0a6603f357f3c4d03846807a0fc4bdf1b3931))
+
 # [3.58.0](https://github.com/mini-app-polis/.github/compare/v3.57.0...v3.58.0) (2026-12-17)
 
 
