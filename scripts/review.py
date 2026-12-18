@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Review an agent or promote pull request with one capped model call.
+"""Review a promote pull request with one capped model call.
 
 review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
 
   run
-      Reviews the pull request named by the environment (below). An agent
-      pull request (a draft into dev from an agent/ branch) is reviewed
-      against its task's Done when and Constraints, then the standards; a
-      promote pull request (dev into main) against the standards. Others are
-      not reviewed. A promote whose changes are only dependency updates,
-      documentation or generated files is skipped with a one-line note and
-      no model call. Otherwise one request to the model API, with the
+      Reviews the promote pull request (dev into main) named by the
+      environment against the standards; others are not reviewed. A
+      promote whose changes are only dependency updates, documentation or
+      generated files is skipped with a one-line note and no model call. Otherwise one request to the model API, with the
       standards' reviewer instructions and the repository's file map as a
       cached prefix and the diff with the changed files in full after it,
-      returns structured findings, posted as one GitHub review. A new push
-      is reviewed only from the last commit reviewed. Before the call the
-      month's spend is read from the API and the cost estimated; a review
-      past a cap is skipped with a comment, and every run is recorded
-      through the API. Advisory only: it posts comments and blocks nothing.
+      returns structured findings, posted as one GitHub review: each ERROR
+      and WARN a thread (on its lines with a suggestion, or on its file when
+      the lines are outside the diff), which the main ruleset's
+      conversation-resolution rule makes hold the promote until resolved.
+      A new push is reviewed only from the last commit reviewed. Before the
+      call the month's spend is read from the API and the cost estimated; a
+      review past a cap is skipped with a comment, and every run is recorded
+      through the API.
 
   command-gate
       review-command.yml's first step, for a comment by the owner that
@@ -209,12 +209,11 @@ class Api:
 # ── what is reviewed ──────────────────────────────────────────────────────
 
 
-def classify(pr: dict[str, Any], repository: str, *, merged: bool = False) -> str | None:
-    """agent, promote, or None for a pull request that is not reviewed.
+def classify(pr: dict[str, Any], repository: str) -> str | None:
+    """agent, promote, or None for any other pull request.
 
-    merged: the pull request is read after the fact (the dry-run), when an
-    agent pull request is no longer a draft, having been marked ready to
-    merge.
+    Only a promote is reviewed; an agent pull request still answers the
+    owner's commands.
     """
     base = pr["base"]["ref"]
     head = pr["head"]["ref"]
@@ -223,7 +222,7 @@ def classify(pr: dict[str, Any], repository: str, *, merged: bool = False) -> st
         return None
     if base == "main" and head == "dev":
         return "promote"
-    if base == "dev" and head.startswith("agent/") and (pr.get("draft") or merged):
+    if base == "dev" and head.startswith("agent/"):
         return "agent"
     return None
 
@@ -341,8 +340,8 @@ def cap_reason(kind: str, estimate: float, per_review: float, monthly: float,
                spent: float) -> str | None:
     """Why a review may not run on cost, or None.
 
-    A promote stops one review short of the monthly cap, so an agent pull
-    request can still be reviewed when promotes alone would be skipped.
+    A promote stops one review short of the monthly cap, so the owner's
+    commands can still run when promotes alone would be skipped.
     """
     if per_review <= 0 or monthly <= 0:
         return "the review budget is 0"
@@ -522,29 +521,52 @@ def count(findings: list[dict[str, Any]]) -> dict[str, int]:
     return out
 
 
+#: The severities posted as review threads. With the main ruleset requiring
+#: conversation resolution, each one holds the promote until it is resolved:
+#: the suggestion applied, a fix pushed, or rejected with a reply.
+THREADED = ("ERROR", "WARN")
+
+
 def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
             lines: dict[str, set[int]], failing: list[str] | None,
             reviewed_from: str | None) -> tuple[str, list[dict[str, Any]]]:
-    """The review body and its inline comments."""
+    """The review body and its comments.
+
+    An ERROR or WARN finding becomes a thread: a line comment, with GitHub's
+    suggestion block, when its lines are in the diff; otherwise a comment on
+    the file, carrying the suggested lines as text, so no suggestion is
+    dropped. Only a finding on a file the pull request does not change has
+    nowhere to sit and goes in the body. INFO findings go in the body only.
+    """
     comments: list[dict[str, Any]] = []
-    outside: list[str] = []
+    notes: list[str] = []
     for f in review.get("findings") or []:
-        if f.get("severity") not in allowed:
+        severity = f.get("severity")
+        if severity not in allowed:
             continue
         path, line = f.get("path"), f.get("line")
         start = f.get("start_line")
-        text = f"**{f['severity']}** · {f.get('rule') or 'general'}\n\n{f.get('message', '')}"
+        label = f"**{severity}** · {f.get('rule') or 'general'}"
+        where = f"`{path}:{line}`"
+        if severity not in THREADED or path not in lines:
+            notes.append(f"- {where} {label}: {f.get('message', '')}")
+            continue
         suggestion = f.get("suggestion")
-        if suggestion is not None:
-            text += f"\n\n```suggestion\n{suggestion}\n```"
-        valid = lines.get(path, set())
+        valid = lines[path]
         if isinstance(line, int) and line in valid and (start is None or (start in valid and start < line)):
+            text = f"{label}\n\n{f.get('message', '')}"
+            if suggestion is not None:
+                text += f"\n\n```suggestion\n{suggestion}\n```"
             comment = {"path": path, "line": line, "side": "RIGHT", "body": text}
             if start is not None:
                 comment.update(start_line=start, start_side="RIGHT")
             comments.append(comment)
-        else:
-            outside.append(f"- `{path}:{line}` **{f['severity']}** · {f.get('rule') or 'general'}: {f.get('message', '')}")
+            continue
+        span = f"lines {start}-{line}" if start is not None else f"line {line}"
+        text = f"{label} · {span}, outside the diff\n\n{f.get('message', '')}"
+        if suggestion is not None:
+            text += f"\n\nSuggested {span}:\n\n```\n{suggestion}\n```"
+        comments.append({"path": path, "subject_type": "file", "body": text})
 
     out = ["## Review", "", review.get("summary", "").strip()]
     if reviewed_from:
@@ -560,9 +582,11 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
     if walk:
         out += ["", "### Walkthrough", "", "| File | Change |", "|---|---|"]
         out += [f"| `{w.get('path')}` | {str(w.get('summary', '')).replace('|', '/')} |" for w in walk]
-    if outside:
-        out += ["", "### Findings outside the diff", "", *outside]
-    out += ["", "_Advisory: this review blocks nothing._"]
+    if notes:
+        out += ["", "### Notes", "", *notes]
+    if comments:
+        out += ["", "_Each finding thread holds the promote until it is resolved: apply the "
+                "suggestion, push a fix, or reply with why not and resolve it._"]
     return "\n".join(out).strip() + "\n", comments
 
 
@@ -627,8 +651,8 @@ def run() -> int:
     gh = GitHub(env("GITHUB_API_URL", "https://api.github.com"), env("GITHUB_TOKEN"), repository)
     pr = gh.get(f"pulls/{number}")
     kind = classify(pr, repository)
-    if kind is None:
-        print("Not an agent or promote pull request: not reviewed.")
+    if kind != "promote":
+        print("Not a promote pull request: not reviewed.")
         return 0
     if not env("API_KEY"):
         print("::notice::No reviewer API key (REVIEWER_API_KEY): not reviewed.")
@@ -744,9 +768,7 @@ def command_gate() -> int:
     number = int(env("PR_NUMBER"))
     gh = GitHub(env("GITHUB_API_URL", "https://api.github.com"), env("GITHUB_TOKEN"), repository)
     pr = gh.get(f"pulls/{number}")
-    # A command answers on an agent pull request whether or not it is still
-    # a draft.
-    if classify(pr, repository, merged=True) is None:
+    if classify(pr, repository) is None:
         print("Not an agent or promote pull request: no command run.")
         set_output(run="false")
         return 0
@@ -822,9 +844,9 @@ def estimate(args: argparse.Namespace) -> int:
         gh = GitHub(args.github_api, token, repository)
         pr = gh.get(f"pulls/{number}")
         files = gh.pages(f"pulls/{number}/files", limit=3)
-        kind = classify(pr, repository, merged=pr.get("state") == "closed")
-        if kind is None:
-            print(f"{ref}: not reviewed (neither agent nor promote)")
+        kind = classify(pr, repository)
+        if kind != "promote":
+            print(f"{ref}: not reviewed (not a promote)")
             continue
         if kind == "promote" and (why := skip_reason(files)):
             skipped += 1

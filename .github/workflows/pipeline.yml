@@ -51,9 +51,9 @@
 #                       tip, whose push run ran them on the same commit and
 #                       shows in the pull request's checks beside this run
 #                       (terraform-infra keeps its stages, for the plan)
-#   agent and promote   review too, after the stages (review.yml): one
-#   pull requests       capped model call posted as a GitHub review;
-#                       advisory, it blocks nothing
+#   promote pull        review too (review.yml): one capped model call
+#   requests            posted as a GitHub review, its findings threads
+#                       that hold the promote until resolved
 #
 #   shared-workflows    this repository: self-test (workflow static
 #                       analysis and the stages against a fixture per
@@ -583,10 +583,10 @@ jobs:
     secrets:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 
-  # The pull request reviewer (review.yml): agent pull requests (drafts into
-  # dev from agent/ branches) and promote pull requests, after the stages so
-  # their failing checks are known; a promote's stages are skipped, so it
-  # starts at once. Advisory: nothing waits on it and it blocks nothing.
+  # The pull request reviewer (review.yml): promote pull requests only; a
+  # promote's stages are skipped, so it starts at once. Nothing waits on the
+  # job; its findings are review threads, which hold the promote until
+  # resolved (the main ruleset requires conversation resolution).
   review:
     needs: stages
     if: always() && github.event_name == 'pull_request'

@@ -1,6 +1,6 @@
 # The reviewer's chat and commands (ecosystem-standards ADR-0019, section
 # 5): the owner's comment that starts a line with /reviewer on an agent pull
-# request (a draft into dev from an agent/ branch) or a promote pull request
+# request (into dev from an agent/ branch) or a promote pull request
 # (dev into main) runs anthropics/claude-code-action on that pull request,
 # to answer a question about the change, or to fix a finding, add docstrings
 # or tests, or resolve a merge conflict, committed to the pull request's own

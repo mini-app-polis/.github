@@ -21,8 +21,8 @@ which runs the stages below as its jobs (see The canonical pipeline):
 Two more sit outside the pipeline: `promote.yml` keeps a `dev` → `main`
 pull request open whenever `dev` has something to release, and
 `automerge.yml` merges a pull request into `dev` once all its checks pass.
-`agent.yml` implements one board task in a repository and opens a draft
-pull request into `dev` for a person to review.
+`agent.yml` implements one board task in a repository and opens a pull
+request into `dev`, which automerge takes once its checks pass.
 `railway-plan.yml` and `railway-apply.yml` plan a repository's Railway
 Infrastructure as Code on a pull request and plan again and apply on merge,
 as infra does for Terraform.
@@ -2438,8 +2438,9 @@ jobs:
 ```
 
 - **Majors included.** `dev` is where changes get exercised; the manual
-  merge to `main` is the gate. Drafts and anything not based on `dev` are
-  not merged, and a repository can hold back branches by pattern with the
+  merge to `main` is the gate, with the reviewer's findings holding it
+  until resolved. Drafts and anything not based on `dev` are not merged,
+  and a repository can hold back branches by pattern with the
   `skip-branch-pattern` input (e.g. `"/majors-"`).
 - **Waits for checks from outside Actions.** Cloudflare Pages reports a
   check that triggers no workflow when it finishes, so a pending check is
@@ -2457,8 +2458,8 @@ jobs:
 ## Shared agent
 
 `.github/workflows/agent.yml` runs headless Claude Code on one board task in
-the calling repository and opens a **draft** pull request into the branch
-it was started on: `dev`, or `main` in this repository, its own caller.
+the calling repository and opens a pull request, ready for review, into
+the branch it was started on: `dev`, or `main` in this repository, its own caller.
 task-manager-cog dispatches it for a Ready task and applies the result it
 reports; see that repository's README for which tasks it takes. Each
 repository the agent may change has a thin `workflow_dispatch` caller (the
@@ -2468,8 +2469,11 @@ repository a target.
 - **The model holds no GitHub write credential.** The checkout keeps none
   and the agent's step has only the Anthropic key. It edits and runs the
   repository's checks; later fixed steps push `agent/<task>-<run>` and open
-  the draft as the agent App.
-- **Drafts only**, so `automerge.yml` never merges what an agent wrote.
+  the pull request as the agent App.
+- **Merged like any other change into `dev`.** `automerge.yml` takes it
+  once every check on its head has passed; the promote pull request, where
+  the reviewer's findings hold the merge until resolved, is the gate before
+  `main`. Into `main` (this repository) a person merges it.
 - **Nothing is retried.** A run that reaches its budget, errors, changes
   nothing or touches a workflow file opens no pull request.
 - **CI's test stage gates the pull request.** In a uv repository the
@@ -2524,11 +2528,11 @@ repository a target.
 
 ## The pull request reviewer
 
-`.github/workflows/review.yml` reviews agent pull requests (drafts into
-`dev` from an `agent/` branch) and promote pull requests (`dev` into
+`.github/workflows/review.yml` reviews promote pull requests (`dev` into
 `main`) against the owner's coding standards (ecosystem-standards
-ADR-0019). The pipeline runs it on a pull request's run, after the stages;
-others are not reviewed. `scripts/review.py` is the review:
+ADR-0019). The promote is the one review gate for all work, an agent's and
+a working session's alike; other pull requests, the agent's into `dev`
+included, are not reviewed. The pipeline runs it on a promote's run. `scripts/review.py` is the review:
 
 - **The free filter first.** A promote whose changes are only lockfiles,
   generated or release files (`facts.json`, `CHANGELOG.md`), documentation,
@@ -2539,26 +2543,29 @@ others are not reviewed. `scripts/review.py` is the review:
   map are a cached prefix (read from the catalog response's `data`); the
   diff, each line led by its number in the new file, and the changed files
   in full follow, under a size cap. The model returns structured findings through one
-  forced tool call, never an agent loop. An agent pull request is reviewed
-  first against the Done when and Constraints its body carries, then
-  against the standards.
-- **One GitHub review.** A summary, the task verdict for an agent pull
-  request, the head commit's failing checks, a file-by-file walkthrough,
-  and inline comments on changed lines, each with its severity and rule,
-  with a suggestion block (GitHub's commit-suggestion button) wherever the
-  fix is an edit of the lines the comment covers.
+  forced tool call, never an agent loop.
+- **One GitHub review.** A summary, the head commit's failing checks and a
+  file-by-file walkthrough, with every ERROR and WARN finding as a thread
+  carrying its severity and rule: on its lines, with a suggestion block
+  (GitHub's commit-suggestion button) wherever the fix is an edit of those
+  lines, or, when the lines are outside the diff, on the file, with the
+  suggested lines as text. INFO findings, and any on a file the promote
+  does not change, are listed in the review body.
 - **Incremental.** A new push is reviewed only from the last commit
   reviewed, which the API keeps; a head already reviewed is left alone.
 - **Capped and recorded.** Before the call it estimates the cost (four
   characters a token, the prefix as a cache write, the output at its
   limit) and reads the month's spend from the API. A review over the
   per-review cap, or past the monthly cap, is skipped with a comment; a
-  promote stops one review short of the monthly cap, so an agent pull
-  request can still be reviewed. Every run, reviewed or skipped, is
+  promote stops one review short of the monthly cap, so a command can
+  still run. Every run, reviewed or skipped, is
   recorded through `POST /v1/reviews/runs` with its cost and findings by
   severity.
-- **Advisory.** It posts comments and blocks nothing: not a required
-  check, and the job continues on error.
+- **Findings hold the promote.** infra's `main` ruleset requires review
+  conversations resolved before a merge, so each finding thread holds the
+  promote until it is resolved: the suggestion applied, a fix pushed, or
+  rejected with a reply. The job itself is not a required check and
+  continues on error.
 
 ### Inputs
 

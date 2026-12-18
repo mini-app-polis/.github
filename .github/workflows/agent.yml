@@ -1,6 +1,6 @@
 # The fleet's agent: one board task, implemented by headless Claude Code in
-# the calling repository, handed to a person as a draft pull request into
-# the branch the run was started on: `dev`, or `main` in a repository with
+# the calling repository, handed over as a pull request into the branch
+# the run was started on: `dev`, or `main` in a repository with
 # no `dev` (this one).
 #
 # task-manager-cog dispatches it. It records the run with api-kaianolevine-com
@@ -14,9 +14,11 @@
 # It edits files and runs the repository's own checks; it cannot commit,
 # push or open anything. The steps after it, which are fixed, decide what
 # happened, then mint the agent App's token, push `agent/<task>-<run>`, and
-# open the pull request: a **draft**, based on the branch the run started
-# on. automerge.yml skips drafts, so what an agent wrote is merged only by a
-# person. Its body carries the task's Done when and Constraints under fixed
+# open the pull request, ready for review, based on the branch the run
+# started on. Into `dev`, automerge.yml merges it once every check on its
+# head has passed, like any other pull request; the promote pull request's
+# review is the gate before `main`. Into `main` (this repository), a person
+# merges it. Its body carries the task's Done when and Constraints under fixed
 # headings, so a reviewer reads the change against the same objective.
 #
 # **This repository** has only `main`, and is its own caller: the
@@ -213,7 +215,7 @@ env:
 jobs:
   agent:
     runs-on: ubuntu-24.04
-    # The branch push and the draft pull request use the App's token; this
+    # The branch push and the pull request use the App's token; this
     # run's own token only checks the repository out.
     permissions:
       contents: read
@@ -672,7 +674,7 @@ jobs:
 
       # A change that failed CI's test stage after its repair is pushed too,
       # so a person can look, but gets no pull request.
-      - name: Push the branch and open a draft pull request
+      - name: Push the branch and open a pull request
         id: pr
         if: ${{ !inputs.dry_run && steps.settle.outputs.push == 'true' }}
         env:
@@ -705,7 +707,7 @@ jobs:
           {
             echo "Opened by the agent for ${TASK_ID} (agent run \`${RUN_ID}\`), cost \$${COST:-unknown}."
             echo
-            echo "A draft: review it and merge it into \`${BASE}\`. The task closes when a comment on it starting \`Landed:\` confirms green CI on ${BASE}. The agent's own account below is not proof the work is done."
+            echo "Into \`dev\` it merges itself once every check passes; into \`main\` a person merges it. The task closes when a comment on it starting \`Landed:\` confirms green CI on ${BASE}. The agent's own account below is not proof the work is done."
             echo
             echo "### Done when"
             echo
@@ -719,7 +721,7 @@ jobs:
             echo
             cat "$RUNNER_TEMP/summary.md"
           } > "$RUNNER_TEMP/body.md"
-          url=$(gh pr create -R "$GITHUB_REPOSITORY" --draft --base "$BASE" --head "$BRANCH" \
+          url=$(gh pr create -R "$GITHUB_REPOSITORY" --base "$BASE" --head "$BRANCH" \
             --title "$SUBJECT" --body-file "$RUNNER_TEMP/body.md")
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Opened $url"
