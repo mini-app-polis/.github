@@ -360,6 +360,7 @@ result to its own.
 | `terraform-version` | `1.16.2` | Match what applies it from the workstation, so fmt agrees |
 | `terraform-roots` | empty | `terraform-infra`: further roots validated in `lint` and applied after `terraform-dir` (see Terraform) |
 | `terraform-prepare-commands` | empty | `terraform-infra`: shell commands run before `init` in `lint` and `plan` (and in the apply) |
+| `doppler-identity` | empty | `terraform-infra`: a Doppler service account identity; `plan` and the apply trade GitHub's OIDC token for a short-lived token of it, in place of any `DOPPLER_TOKEN` line of their credentials. Empty: the lines alone |
 | `aws-plan-role-arn`, `aws-region` | empty | `terraform-infra`: the read-only role `plan` assumes. Empty: no AWS credentials |
 | `node-version` | `22` | Node profiles: the Node release line |
 | `unit-script` | `test` | Node profiles: the script `unit` runs |
@@ -854,7 +855,9 @@ run is the same graph, with these differences.
   read-only role `aws-plan-role-arn`, a token of the read App
   (`TERRAFORM_PLAN_APP_CLIENT_ID`, `TERRAFORM_PLAN_APP_PRIVATE_KEY`) as the
   GitHub provider's `GITHUB_TOKEN`, and the read-only provider tokens in
-  `TERRAFORM_PLAN_ENV`, one `NAME=value` a line. The plan is the job
+  `TERRAFORM_PLAN_ENV`, one `NAME=value` a line (with `doppler-identity`,
+  `DOPPLER_TOKEN` is a short-lived token traded for GitHub's OIDC token
+  instead). The plan is the job
   summary; the plan file never leaves the job, since a saved plan holds
   sensitive values in the clear. A plan that destroys or replaces anything
   fails unless the pull request (on a push, the one the commit came from)

@@ -177,6 +177,10 @@ on:
         description: "terraform-infra: shell commands run before init in lint, the plan and the apply, for files the configuration reads that are not committed."
         type: string
         default: ""
+      doppler-identity:
+        description: "terraform-infra: a Doppler service account identity whose short-lived token, traded for GitHub's OIDC token, replaces any DOPPLER_TOKEN line of the environment's credentials. Empty: the lines alone."
+        type: string
+        default: ""
       terraform-apply-followup-commands:
         description: "terraform-infra: shell commands run after a successful apply, with TF_PLAN_JSON and TF_STATE_JSON; a failure only warns."
         type: string
@@ -464,6 +468,7 @@ jobs:
       terraform-version: ${{ inputs.terraform-version }}
       terraform-roots: ${{ inputs.terraform-roots }}
       terraform-prepare-commands: ${{ inputs.terraform-prepare-commands }}
+      doppler-identity: ${{ inputs.doppler-identity }}
       aws-plan-role-arn: ${{ inputs.aws-plan-role-arn }}
       aws-region: ${{ inputs.aws-region }}
       unit-script: ${{ inputs.unit-script }}
@@ -684,6 +689,7 @@ jobs:
       terraform-roots: ${{ inputs.terraform-roots }}
       terraform-prepare-commands: ${{ inputs.terraform-prepare-commands }}
       terraform-apply-followup-commands: ${{ inputs.terraform-apply-followup-commands }}
+      doppler-identity: ${{ inputs.doppler-identity }}
       aws-apply-role-arn: ${{ inputs.aws-apply-role-arn }}
     # The TERRAFORM_APPLY_* secrets are the production environment's: the
     # apply job runs in that environment, which supplies its own secrets of
