@@ -2561,11 +2561,15 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   still run. Every run, reviewed or skipped, is
   recorded through `POST /v1/reviews/runs` with its cost and findings by
   severity.
-- **Findings hold the promote.** infra's `main` ruleset requires review
-  conversations resolved before a merge, so each finding thread holds the
-  promote until it is resolved: the suggestion applied, a fix pushed, or
-  rejected with a reply. The job itself is not a required check and
-  continues on error.
+- **Severity decides what holds the promote.** infra's `main` ruleset
+  requires review conversations resolved before a merge. An ERROR thread
+  is left open, so it holds the promote until it is resolved: the
+  suggestion applied, a fix pushed, or turned down by resolving it (a reply
+  saying why helps). A WARN thread is resolved as soon as it is posted: its
+  suggestion is still there to apply, but it can be ignored and holds
+  nothing. INFO goes in the review body. An empty suggestion is left out,
+  since as a suggestion block it would delete the lines. The job itself is
+  not a required check and continues on error.
 
 ### Inputs
 

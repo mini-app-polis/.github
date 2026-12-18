@@ -13,8 +13,10 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       cached prefix and the diff with the changed files in full after it,
       returns structured findings, posted as one GitHub review: each ERROR
       and WARN a thread (on its lines with a suggestion, or on its file when
-      the lines are outside the diff), which the main ruleset's
-      conversation-resolution rule makes hold the promote until resolved.
+      the lines are outside the diff). An ERROR thread holds the promote
+      through the main ruleset's conversation-resolution rule until it is
+      resolved, applied or turned down; a WARN thread is resolved as soon as
+      it is posted, so it can be ignored.
       A new push is reviewed only from the last commit reviewed. Before the
       call the month's spend is read from the API and the cost estimated; a
       review past a cap is skipped with a comment, and every run is recorded
@@ -175,6 +177,13 @@ class GitHub:
     def post(self, path: str, body: Any) -> Any:
         return http("POST", f"{self.api}/repos/{self.repository}/{path}",
                     headers=self.headers, body=body)
+
+    def graphql(self, query: str, variables: dict[str, Any]) -> Any:
+        data = http("POST", f"{self.api}/graphql", headers=self.headers,
+                    body={"query": query, "variables": variables})
+        if (data or {}).get("errors"):
+            raise Failure(f"GraphQL: {data['errors'][0].get('message', 'error')}")
+        return (data or {}).get("data") or {}
 
     def pages(self, path: str, limit: int = 30) -> list[Any]:
         out: list[Any] = []
@@ -523,9 +532,14 @@ def count(findings: list[dict[str, Any]]) -> dict[str, int]:
 
 
 #: The severities posted as review threads. With the main ruleset requiring
-#: conversation resolution, each one holds the promote until it is resolved:
-#: the suggestion applied, a fix pushed, or rejected with a reply.
+#: conversation resolution, an open thread holds the promote until it is
+#: resolved: the suggestion applied, a fix pushed, or turned down (resolve
+#: it, with a reply saying why if it helps).
 THREADED = ("ERROR", "WARN")
+#: Of those, the ones that hold the promote. A WARN thread is posted and then
+#: resolved at once: its suggestion stays one click away, but it can be
+#: ignored and does not stop the merge.
+BLOCKING = ("ERROR",)
 
 
 def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
@@ -538,6 +552,8 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
     the file, carrying the suggested lines as text, so no suggestion is
     dropped. Only a finding on a file the pull request does not change has
     nowhere to sit and goes in the body. INFO findings go in the body only.
+    An empty suggestion is no suggestion: as a suggestion block it would
+    delete the lines.
     """
     comments: list[dict[str, Any]] = []
     notes: list[str] = []
@@ -552,7 +568,7 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
         if severity not in THREADED or path not in lines:
             notes.append(f"- {where} {label}: {f.get('message', '')}")
             continue
-        suggestion = f.get("suggestion")
+        suggestion = f.get("suggestion") or None
         valid = lines[path]
         if isinstance(line, int) and line in valid and (start is None or (start in valid and start < line)):
             text = f"{label}\n\n{f.get('message', '')}"
@@ -585,9 +601,15 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
         out += [f"| `{w.get('path')}` | {str(w.get('summary', '')).replace('|', '/')} |" for w in walk]
     if notes:
         out += ["", "### Notes", "", *notes]
-    if comments:
-        out += ["", "_Each finding thread holds the promote until it is resolved: apply the "
-                "suggestion, push a fix, or reply with why not and resolve it._"]
+    blocking = sum(1 for c in comments if any(c["body"].startswith(f"**{s}**") for s in BLOCKING))
+    if blocking:
+        out += ["", ("_Each ERROR thread holds the promote until it is resolved: apply the "
+                     "suggestion, push a fix, or turn it down by resolving it (a reply saying "
+                     "why helps). WARN threads are resolved already and hold nothing; apply a "
+                     "suggestion or ignore it._")]
+    elif comments:
+        out += ["", ("_WARN threads are resolved already and hold nothing; apply a suggestion "
+                     "or ignore it._")]
     return "\n".join(out).strip() + "\n", comments
 
 
@@ -736,8 +758,10 @@ def run() -> int:
     body, comments = compose(review, kind=kind, allowed=allowed, lines=lines,
                              failing=failing_checks(gh, head, env("OWN_CHECK", "review")),
                              reviewed_from=reviewed_from)
-    gh.post(f"pulls/{number}/reviews",
-            {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
+    posted = gh.post(f"pulls/{number}/reviews",
+                     {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
+    if comments:
+        resolve_advisory(gh, number, (posted or {}).get("id"))
     findings = review.get("findings") or []
     api.record({"repository": name, "pull_request": number, "kind": kind, "outcome": "reviewed",
                 "cost_usd": round(cost, 6), "findings": count(findings), "last_commit": head})
@@ -746,6 +770,39 @@ def run() -> int:
 
 
 # ── estimate (the dry-run) ────────────────────────────────────────────────
+
+
+def resolve_advisory(gh: GitHub, number: int, review_id: Any) -> int:
+    """Resolve the threads of the review just posted whose severity does not
+    hold the promote (THREADED but not BLOCKING). Returns how many. A thread
+    that cannot be resolved stays open: it then holds the promote, the safe
+    side, and a warning says so."""
+    advisory = tuple(f"**{s}**" for s in THREADED if s not in BLOCKING)
+    owner, name = gh.repository.split("/", 1)
+    query = """query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+        reviewThreads(last: 100) { nodes { id isResolved
+          comments(first: 1) { nodes { body pullRequestReview { databaseId } } } } } } } }"""
+    mutation = """mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }"""
+    try:
+        data = gh.graphql(query, {"owner": owner, "name": name, "number": number})
+    except Failure as exc:
+        print(f"::warning::Could not list the review's threads, so its WARN threads stay open: {exc}")
+        return 0
+    threads = (((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads") or {}).get("nodes") or []
+    resolved = 0
+    for t in threads:
+        first = ((t.get("comments") or {}).get("nodes") or [{}])[0] or {}
+        if t.get("isResolved") or (first.get("pullRequestReview") or {}).get("databaseId") != review_id:
+            continue
+        if not str(first.get("body", "")).startswith(advisory):
+            continue
+        try:
+            gh.graphql(mutation, {"id": t["id"]})
+            resolved += 1
+        except Failure as exc:
+            print(f"::warning::Could not resolve a WARN thread, so it holds the promote: {exc}")
+    return resolved
 
 
 # ── chat and commands (review-command.yml) ───────────────────────────────

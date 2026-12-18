@@ -243,6 +243,22 @@ class Compose(unittest.TestCase):
         self.assertIn("- `src/other.py:3` **WARN** · general: Elsewhere.", body)
         self.assertNotIn("holds the promote", body)
 
+    def test_an_empty_suggestion_is_no_suggestion_block(self) -> None:
+        self.review_input = {**self.review_input, "findings": [
+            {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "general", "message": "Wordy.", "suggestion": ""},
+        ]}
+        _, comments = self.compose()
+        self.assertNotIn("```suggestion", comments[0]["body"])
+
+    def test_only_error_threads_are_said_to_hold_the_promote(self) -> None:
+        self.review_input = {**self.review_input, "findings": [
+            {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "general", "message": "Name it."},
+        ]}
+        body, comments = self.compose()
+        self.assertEqual(len(comments), 1)
+        self.assertNotIn("holds the promote", body)
+        self.assertIn("WARN threads are resolved already", body)
+
     def test_the_summary_carries_task_checks_and_walkthrough(self) -> None:
         body, _ = self.compose(reviewed_from=LAST)
         self.assertIn("**Task:** met. Every item done.", body)
@@ -287,6 +303,19 @@ class Fakes(unittest.TestCase):
 
     def fake_http(self, method, url, *, headers=None, body=None, timeout=60):
         self.calls.append((method, url, body))
+        if url.endswith("/graphql"):
+            if "resolveReviewThread" in body["query"]:
+                return {"data": {"resolveReviewThread": {"thread": {"id": body["variables"]["id"]}}}}
+            return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+                {"id": "T-warn", "isResolved": False, "comments": {"nodes": [
+                    {"body": "**WARN** · general\n\nHm.", "pullRequestReview": {"databaseId": 55}}]}},
+                {"id": "T-error", "isResolved": False, "comments": {"nodes": [
+                    {"body": "**ERROR** · general\n\nNo.", "pullRequestReview": {"databaseId": 55}}]}},
+                {"id": "T-old", "isResolved": False, "comments": {"nodes": [
+                    {"body": "**WARN** · general\n\nOld.", "pullRequestReview": {"databaseId": 54}}]}},
+            ]}}}}}
+        if method == "POST" and url.endswith("/pulls/7/reviews"):
+            return {"id": 55}
         if url.endswith("/pulls/7"):
             return self.pr
         if "/pulls/7/files" in url:
@@ -344,6 +373,12 @@ class Run(Fakes):
         self.assertEqual(record["last_commit"], HEAD)
         self.assertEqual(record["findings"], {"error": 0, "warn": 1, "info": 0})
         self.assertAlmostEqual(record["cost_usd"], (100 * 2 + 50 * 10) / 1e6)
+
+    def test_the_reviews_warn_threads_are_resolved_and_its_errors_left_open(self) -> None:
+        self.assertEqual(self.go(), 0)
+        resolved = [b["variables"]["id"] for m, u, b in self.calls
+                    if u.endswith("/graphql") and "resolveReviewThread" in b["query"]]
+        self.assertEqual(resolved, ["T-warn"])
 
     def test_an_agent_pull_request_is_not_reviewed(self) -> None:
         self.pr = pr("dev", "agent/x", body="### Done when\n\nShip it.\n\n### Constraints\n\nSmall.")
