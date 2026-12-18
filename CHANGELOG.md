@@ -1,3 +1,11 @@
+# [3.61.0](https://github.com/mini-app-polis/.github/compare/v3.60.0...v3.61.0) (2026-12-18)
+
+
+### Features
+
+* **review:** only ERROR threads hold the promote; WARN threads post resolved, and empty suggestions are dropped ([4ac60dc](https://github.com/mini-app-polis/.github/commit/4ac60dc552152dce9d421c7c2ed6d5e0eeff4bc1))
+* **review:** review promotes only, post every finding as a thread that holds the promote, and open agent pull requests ready for review ([9b5c07c](https://github.com/mini-app-polis/.github/commit/9b5c07c580707027220077cba3a83de23bead779))
+
 # [3.60.0](https://github.com/mini-app-polis/.github/compare/v3.59.0...v3.60.0) (2026-12-18)
 
 
