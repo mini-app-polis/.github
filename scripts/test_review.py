@@ -300,6 +300,8 @@ class Fakes(unittest.TestCase):
         self.files = [changed("src/a.py", "@@ -1,2 +1,3 @@\n a\n+b\n c")]
         self.last = None
         self.spent = 0.0
+        self.severity = "WARN"
+        self.head_message = "feat: a change"
 
     def fake_http(self, method, url, *, headers=None, body=None, timeout=60):
         self.calls.append((method, url, body))
@@ -316,6 +318,8 @@ class Fakes(unittest.TestCase):
             ]}}}}}
         if method == "POST" and url.endswith("/pulls/7/reviews"):
             return {"id": 55}
+        if method == "GET" and f"/commits/{HEAD}" in url and "check-runs" not in url and not url.endswith("/status"):
+            return {"commit": {"message": self.head_message}}
         if url.endswith("/pulls/7"):
             return self.pr
         if "/pulls/7/files" in url:
@@ -336,7 +340,7 @@ class Fakes(unittest.TestCase):
             return {
                 "content": [{"type": "tool_use", "name": "post_review", "input": {
                     "summary": "Fine.", "walkthrough": [],
-                    "findings": [{"path": "src/a.py", "line": 2, "severity": "WARN", "rule": "general", "message": "Hm."}]}}],
+                    "findings": [{"path": "src/a.py", "line": 2, "severity": self.severity, "rule": "general", "message": "Hm."}]}}],
                 "usage": {"input_tokens": 100, "output_tokens": 50},
             }
         return {}
@@ -379,6 +383,43 @@ class Run(Fakes):
         resolved = [b["variables"]["id"] for m, u, b in self.calls
                     if u.endswith("/graphql") and "resolveReviewThread" in b["query"]]
         self.assertEqual(resolved, ["T-warn"])
+
+    def fix_outputs(self) -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            self.env.setdefault("REVIEW_BUDGET_PER_COMMAND_USD", "1")
+            self.env.update(GITHUB_OUTPUT=str(out), RUNNER_TEMP=tmp,
+                            REVIEW_MODELS=json.dumps({"promote": "small", "command": "fixer"}))
+            self.assertEqual(self.go(), 0)
+            outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            if outputs.get("fix") == "true":
+                outputs["prompt_text"] = Path(outputs["prompt"]).read_text()
+            return outputs
+
+    def test_an_error_finding_gets_a_fix_run_with_its_prompt(self) -> None:
+        self.severity = "ERROR"
+        outputs = self.fix_outputs()
+        self.assertEqual(outputs["fix"], "true")
+        self.assertEqual(outputs["model"], "fixer")
+        self.assertEqual(outputs["budget"], "1.00")
+        self.assertEqual(outputs["branch"], f"review-fix/7-{HEAD[:7]}")
+        self.assertIn("## Finding 1: src/a.py:2", outputs["prompt_text"])
+        self.assertIn("**ERROR** · general", outputs["prompt_text"])
+
+    def test_warn_findings_get_no_fix_run(self) -> None:
+        self.assertEqual(self.fix_outputs()["fix"], "false")
+
+    def test_a_head_that_is_a_review_fix_is_not_fixed_again(self) -> None:
+        self.severity = "ERROR"
+        self.head_message = "Merge pull request #9 from mini-app-polis/review-fix/7-abcdef0"
+        self.assertEqual(self.fix_outputs()["fix"], "false")
+
+    def test_no_fix_run_past_the_monthly_cap(self) -> None:
+        self.severity = "ERROR"
+        self.spent = 16.0
+        self.env["REVIEW_BUDGET_PER_COMMAND_USD"] = "5"
+        outputs = self.fix_outputs()
+        self.assertEqual(outputs["fix"], "false")
 
     def test_an_agent_pull_request_is_not_reviewed(self) -> None:
         self.pr = pr("dev", "agent/x", body="### Done when\n\nShip it.\n\n### Constraints\n\nSmall.")

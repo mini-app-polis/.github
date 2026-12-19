@@ -34,6 +34,14 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       review-command.yml's last step: records the command run through the
       API, with the cost Claude Code reported in its execution file.
 
+  fix-record
+      review.yml's last step after a fix run: records it through the API as
+      a command run, with the cost Claude Code reported. Whether a fix runs
+      is decided at the end of `run`: when the review posted ERROR threads,
+      under the command budget and the month's cap, and not on a dev head
+      that is itself a review fix, it writes fix=true with the model, budget,
+      branch and prompt to GITHUB_OUTPUT.
+
   estimate OWNER/REPO#N [...] --models JSON --prices JSON [--output-tokens N]
       The dry-run: for each pull request named, the kind, whether the free
       filter skips it, and the estimated tokens and cost of its review, from
@@ -762,6 +770,8 @@ def run() -> int:
                      {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
     if comments:
         resolve_advisory(gh, number, (posted or {}).get("id"))
+    fix_gate(gh, api, name=name, number=number, head=head,
+             errors=[c for c in comments if c["body"].startswith("**ERROR**")])
     findings = review.get("findings") or []
     api.record({"repository": name, "pull_request": number, "kind": kind, "outcome": "reviewed",
                 "cost_usd": round(cost, 6), "findings": count(findings), "last_commit": head})
@@ -770,6 +780,86 @@ def run() -> int:
 
 
 # ── estimate (the dry-run) ────────────────────────────────────────────────
+
+
+#: The branch a review's fix is pushed on; a dev head that merged one is not
+#: fixed again, so a fix never fixes its own findings.
+FIX_BRANCH = "review-fix/"
+
+
+def fix_prompt(errors: list[dict[str, Any]], number: int) -> str:
+    """What the fix run is asked: each ERROR finding, where it is."""
+    out = [
+        f"The pull request reviewer posted these ERROR findings on promote #{number}.",
+        "Fix each one in this checkout with the smallest change that does it,",
+        "within the repository's own conventions. Do not edit .github/workflows,",
+        "and do not skip, weaken or delete a check or a test. When a finding is",
+        "wrong, leave its code alone. End with one line per finding:",
+        "FIXED: <file:line> <what you changed>, or DECLINED: <file:line> <why>.",
+        "",
+    ]
+    for i, c in enumerate(errors, 1):
+        where = f"{c['path']}:{c['line']}" if c.get("line") else c["path"]
+        out += [f"## Finding {i}: {where}", "", c["body"], ""]
+    return "\n".join(out)
+
+
+def fix_gate(gh: GitHub, api: Api, *, name: str, number: int, head: str,
+             errors: list[dict[str, Any]]) -> bool:
+    """Whether the review's ERROR findings get a fix run now, and on what.
+
+    A fix runs at once after the review, on the review's own workflow: the
+    agent's change goes to dev through a pull request of its own, which
+    automerge takes once its checks pass. It is held to the command budget
+    and the month's cap, as a /reviewer command is, and a dev head that is
+    itself a review fix is not fixed again. Sets the step outputs the
+    workflow reads, and writes the prompt."""
+    def no(reason: str) -> bool:
+        if errors:
+            print(f"No fix run: {reason}.")
+        set_output(fix="false")
+        return False
+
+    if not errors:
+        return no("no ERROR findings")
+    try:
+        message = gh.get(f"commits/{head}").get("commit", {}).get("message", "")
+    except Failure:
+        message = ""
+    if FIX_BRANCH in message:
+        return no("the head is a review fix")
+    per_fix = env_float("REVIEW_BUDGET_PER_COMMAND_USD")
+    monthly = env_float("REVIEW_BUDGET_MONTHLY_USD")
+    model = json.loads(env("REVIEW_MODELS", "{}") or "{}").get("command")
+    if per_fix <= 0 or monthly <= 0 or not model:
+        return no("no command budget or model (REVIEW_BUDGET_PER_COMMAND_USD, REVIEW_MODELS)")
+    try:
+        spent = float(api.spend().get("cost_usd") or 0)
+    except Failure as exc:
+        return no(f"the month's spend could not be read: {exc}")
+    if spent + per_fix > monthly:
+        return no(f"this month's review spend ${spent:.2f} is at the monthly cap ${monthly:.2f}")
+    prompt = Path(env("RUNNER_TEMP", ".")) / "review-fix.md"
+    prompt.write_text(fix_prompt(errors, number), encoding="utf-8")
+    set_output(fix="true", model=model, budget=f"{per_fix:.2f}",
+               branch=f"{FIX_BRANCH}{number}-{head[:7]}", prompt=str(prompt))
+    return True
+
+
+def fix_record() -> int:
+    """Record the fix run, as a command run: its cost is Claude Code's own
+    figure, or its budget when it reported none."""
+    repository = env("GITHUB_REPOSITORY")
+    number = int(env("PR_NUMBER"))
+    cost = execution_cost(env("EXECUTION_FILE"))
+    if cost is None:
+        cost = env_float("BUDGET")
+        print(f"::warning::the fix reported no cost; recording its budget, ${cost:.2f}")
+    api = Api(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+    api.record({"repository": repository.split("/", 1)[-1], "pull_request": number,
+                "kind": "command", "outcome": "reviewed", "cost_usd": round(cost, 6)})
+    print(f"Recorded the fix of #{number}'s findings: ${cost:.4f}.")
+    return 0
 
 
 def resolve_advisory(gh: GitHub, number: int, review_id: Any) -> int:
@@ -943,6 +1033,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run", help="review the pull request the environment names")
     sub.add_parser("command-gate", help="whether the owner's command may run")
     sub.add_parser("command-record", help="record a command run and its cost")
+    sub.add_parser("fix-record", help="record a fix run of the review's ERROR findings")
     est = sub.add_parser("estimate", help="the dry-run: estimate reviews, call nothing paid")
     est.add_argument("pull_requests", nargs="+", metavar="OWNER/REPO#N")
     est.add_argument("--models", required=True, help='{"promote": model, "agent": model}')
@@ -959,6 +1050,8 @@ def main(argv: list[str] | None = None) -> int:
             return command_gate()
         if args.command == "command-record":
             return command_record()
+        if args.command == "fix-record":
+            return fix_record()
         return estimate(args)
     except Failure as exc:
         print(f"::error::{exc}")

@@ -600,6 +600,8 @@ jobs:
     secrets:
       api-key: ${{ secrets.REVIEWER_API_KEY }}
       anthropic-api-key: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
+      agent-app-client-id: ${{ secrets.AGENT_APP_CLIENT_ID }}
+      agent-app-private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
 
   # terraform-infra cuts no release, so nothing waits on a pre-release
   # evaluation: it is evaluated once main is applied. It reads the code, not

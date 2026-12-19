@@ -2573,6 +2573,19 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   nothing. INFO goes in the review body. An empty suggestion is left out,
   since as a suggestion block it would delete the lines. The job itself is
   not a required check and continues on error.
+- **ERROR findings are fixed at once.** When the review posts an ERROR
+  thread, the same job runs Claude Code on the promote's head with those
+  findings (the `command` model of `REVIEW_MODELS`, under
+  `REVIEW_BUDGET_PER_COMMAND_USD` and the month's cap). A change is pushed on
+  a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull
+  request into `dev`, which automerge takes once its checks pass; the
+  promote gets a `Fixing:` comment with its link. A finding the run declines,
+  or a run that changes nothing, is explained in a comment on the promote,
+  and a change to a workflow file is dropped. A `dev` head that merged a
+  review fix is reviewed but not fixed again, so a fix never chases its own
+  findings. The fix is recorded as a command run, and the owner still
+  resolves every thread. The caller passes `AGENT_APP_CLIENT_ID` and
+  `AGENT_APP_PRIVATE_KEY` (pipeline.yml does).
 
 ### Inputs
 
