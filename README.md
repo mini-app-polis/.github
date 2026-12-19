@@ -2548,12 +2548,12 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   in full follow, under a size cap. The model returns structured findings through one
   forced tool call, never an agent loop.
 - **One GitHub review.** A summary, the head commit's failing checks and a
-  file-by-file walkthrough, with every ERROR and WARN finding as a thread
-  carrying its severity and rule: on its lines, with a suggestion block
-  (GitHub's commit-suggestion button) wherever the fix is an edit of those
-  lines, or, when the lines are outside the diff, on the file, with the
-  suggested lines as text. INFO findings, and any on a file the promote
-  does not change, are listed in the review body.
+  file-by-file walkthrough, with every ERROR finding as a thread carrying
+  its rule: on its lines, with a suggestion block (GitHub's
+  commit-suggestion button) wherever the fix is an edit of those lines, or,
+  when the lines are outside the diff, on the file, with the suggested lines
+  as text. WARN and INFO findings, and any on a file the promote does not
+  change, are listed in the review body.
 - **Incremental.** A new push is reviewed only from the last commit
   reviewed, which the API keeps; a head already reviewed is left alone.
 - **Capped and recorded.** Before the call it estimates the cost (four
@@ -2568,11 +2568,23 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   requires review conversations resolved before a merge. An ERROR thread
   is left open, so it holds the promote until it is resolved: the
   suggestion applied, a fix pushed, or turned down by resolving it (a reply
-  saying why helps). A WARN thread is resolved as soon as it is posted: its
-  suggestion is still there to apply, but it can be ignored and holds
-  nothing. INFO goes in the review body. An empty suggestion is left out,
+  saying why helps). WARN and INFO go in the review body's notes, with any
+  suggested lines, and hold nothing. An empty suggestion is left out,
   since as a suggestion block it would delete the lines. The job itself is
   not a required check and continues on error.
+- **ERROR findings are fixed at once.** When the review posts an ERROR
+  thread, the same job runs Claude Code on the promote's head with those
+  findings (the `command` model of `REVIEW_MODELS`, under
+  `REVIEW_BUDGET_PER_COMMAND_USD` and the month's cap). A change is pushed on
+  a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull
+  request into `dev`, which automerge takes once its checks pass; the
+  promote gets a `Fixing:` comment with its link. A finding the run declines,
+  or a run that changes nothing, is explained in a comment on the promote,
+  and a change to a workflow file is dropped. A `dev` head that merged a
+  review fix is reviewed but not fixed again, so a fix never chases its own
+  findings. The fix is recorded as a command run, and the owner still
+  resolves every thread. The caller passes `AGENT_APP_CLIENT_ID` and
+  `AGENT_APP_PRIVATE_KEY` (pipeline.yml does).
 
 ### Inputs
 

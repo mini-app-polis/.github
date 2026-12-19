@@ -12,11 +12,10 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       standards' reviewer instructions and the repository's file map as a
       cached prefix and the diff with the changed files in full after it,
       returns structured findings, posted as one GitHub review: each ERROR
-      and WARN a thread (on its lines with a suggestion, or on its file when
-      the lines are outside the diff). An ERROR thread holds the promote
-      through the main ruleset's conversation-resolution rule until it is
-      resolved, applied or turned down; a WARN thread is resolved as soon as
-      it is posted, so it can be ignored.
+      a thread (on its lines with a suggestion, or on its file when the lines
+      are outside the diff), which holds the promote through the main
+      ruleset's conversation-resolution rule until it is resolved, applied or
+      turned down; WARN and INFO go in the body and hold nothing.
       A new push is reviewed only from the last commit reviewed. Before the
       call the month's spend is read from the API and the cost estimated; a
       review past a cap is skipped with a comment, and every run is recorded
@@ -33,6 +32,14 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
   command-record
       review-command.yml's last step: records the command run through the
       API, with the cost Claude Code reported in its execution file.
+
+  fix-record
+      review.yml's last step after a fix run: records it through the API as
+      a command run, with the cost Claude Code reported. Whether a fix runs
+      is decided at the end of `run`: when the review posted ERROR threads,
+      under the command budget and the month's cap, and not on a dev head
+      that is itself a review fix, it writes fix=true with the model, budget,
+      branch and prompt to GITHUB_OUTPUT.
 
   estimate OWNER/REPO#N [...] --models JSON --prices JSON [--output-tokens N]
       The dry-run: for each pull request named, the kind, whether the free
@@ -177,13 +184,6 @@ class GitHub:
     def post(self, path: str, body: Any) -> Any:
         return http("POST", f"{self.api}/repos/{self.repository}/{path}",
                     headers=self.headers, body=body)
-
-    def graphql(self, query: str, variables: dict[str, Any]) -> Any:
-        data = http("POST", f"{self.api}/graphql", headers=self.headers,
-                    body={"query": query, "variables": variables})
-        if (data or {}).get("errors"):
-            raise Failure(f"GraphQL: {data['errors'][0].get('message', 'error')}")
-        return (data or {}).get("data") or {}
 
     def pages(self, path: str, limit: int = 30) -> list[Any]:
         out: list[Any] = []
@@ -534,12 +534,10 @@ def count(findings: list[dict[str, Any]]) -> dict[str, int]:
 #: The severities posted as review threads. With the main ruleset requiring
 #: conversation resolution, an open thread holds the promote until it is
 #: resolved: the suggestion applied, a fix pushed, or turned down (resolve
-#: it, with a reply saying why if it helps).
-THREADED = ("ERROR", "WARN")
-#: Of those, the ones that hold the promote. A WARN thread is posted and then
-#: resolved at once: its suggestion stays one click away, but it can be
-#: ignored and does not stop the merge.
-BLOCKING = ("ERROR",)
+#: it, with a reply saying why if it helps). WARN and INFO go in the review
+#: body, suggestion included, and hold nothing: a thread cannot be posted
+#: already resolved, and the workflow's token may not resolve one.
+THREADED = ("ERROR",)
 
 
 def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
@@ -547,13 +545,13 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
             reviewed_from: str | None) -> tuple[str, list[dict[str, Any]]]:
     """The review body and its comments.
 
-    An ERROR or WARN finding becomes a thread: a line comment, with GitHub's
+    An ERROR finding becomes a thread: a line comment, with GitHub's
     suggestion block, when its lines are in the diff; otherwise a comment on
     the file, carrying the suggested lines as text, so no suggestion is
-    dropped. Only a finding on a file the pull request does not change has
-    nowhere to sit and goes in the body. INFO findings go in the body only.
-    An empty suggestion is no suggestion: as a suggestion block it would
-    delete the lines.
+    dropped. One on a file the pull request does not change has nowhere to
+    sit and goes in the body. WARN and INFO findings go in the body, with
+    their suggested lines. An empty suggestion is no suggestion: as a
+    suggestion block it would delete the lines.
     """
     comments: list[dict[str, Any]] = []
     notes: list[str] = []
@@ -565,10 +563,12 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
         start = f.get("start_line")
         label = f"**{severity}** · {f.get('rule') or 'general'}"
         where = f"`{path}:{line}`"
+        suggestion = f.get("suggestion") or None
         if severity not in THREADED or path not in lines:
             notes.append(f"- {where} {label}: {f.get('message', '')}")
+            if suggestion is not None:
+                notes.append("\n  ```\n" + "\n".join(f"  {x}" for x in suggestion.split("\n")) + "\n  ```")
             continue
-        suggestion = f.get("suggestion") or None
         valid = lines[path]
         if isinstance(line, int) and line in valid and (start is None or (start in valid and start < line)):
             text = f"{label}\n\n{f.get('message', '')}"
@@ -601,15 +601,10 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
         out += [f"| `{w.get('path')}` | {str(w.get('summary', '')).replace('|', '/')} |" for w in walk]
     if notes:
         out += ["", "### Notes", "", *notes]
-    blocking = sum(1 for c in comments if any(c["body"].startswith(f"**{s}**") for s in BLOCKING))
-    if blocking:
+    if comments:
         out += ["", ("_Each ERROR thread holds the promote until it is resolved: apply the "
                      "suggestion, push a fix, or turn it down by resolving it (a reply saying "
-                     "why helps). WARN threads are resolved already and hold nothing; apply a "
-                     "suggestion or ignore it._")]
-    elif comments:
-        out += ["", ("_WARN threads are resolved already and hold nothing; apply a suggestion "
-                     "or ignore it._")]
+                     "why helps). The notes above hold nothing._")]
     return "\n".join(out).strip() + "\n", comments
 
 
@@ -758,10 +753,10 @@ def run() -> int:
     body, comments = compose(review, kind=kind, allowed=allowed, lines=lines,
                              failing=failing_checks(gh, head, env("OWN_CHECK", "review")),
                              reviewed_from=reviewed_from)
-    posted = gh.post(f"pulls/{number}/reviews",
-                     {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
-    if comments:
-        resolve_advisory(gh, number, (posted or {}).get("id"))
+    gh.post(f"pulls/{number}/reviews",
+            {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
+    fix_gate(gh, api, name=name, number=number, head=head,
+             errors=[c for c in comments if c["body"].startswith("**ERROR**")])
     findings = review.get("findings") or []
     api.record({"repository": name, "pull_request": number, "kind": kind, "outcome": "reviewed",
                 "cost_usd": round(cost, 6), "findings": count(findings), "last_commit": head})
@@ -772,37 +767,84 @@ def run() -> int:
 # ── estimate (the dry-run) ────────────────────────────────────────────────
 
 
-def resolve_advisory(gh: GitHub, number: int, review_id: Any) -> int:
-    """Resolve the threads of the review just posted whose severity does not
-    hold the promote (THREADED but not BLOCKING). Returns how many. A thread
-    that cannot be resolved stays open: it then holds the promote, the safe
-    side, and a warning says so."""
-    advisory = tuple(f"**{s}**" for s in THREADED if s not in BLOCKING)
-    owner, name = gh.repository.split("/", 1)
-    query = """query($owner: String!, $name: String!, $number: Int!) {
-      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-        reviewThreads(last: 100) { nodes { id isResolved
-          comments(first: 1) { nodes { body pullRequestReview { databaseId } } } } } } } }"""
-    mutation = """mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }"""
+#: The branch a review's fix is pushed on; a dev head that merged one is not
+#: fixed again, so a fix never fixes its own findings.
+FIX_BRANCH = "review-fix/"
+
+
+def fix_prompt(errors: list[dict[str, Any]], number: int) -> str:
+    """What the fix run is asked: each ERROR finding, where it is."""
+    out = [
+        f"The pull request reviewer posted these ERROR findings on promote #{number}.",
+        "Fix each one in this checkout with the smallest change that does it,",
+        "within the repository's own conventions. Do not edit .github/workflows,",
+        "and do not skip, weaken or delete a check or a test. When a finding is",
+        "wrong, leave its code alone. End with one line per finding:",
+        "FIXED: <file:line> <what you changed>, or DECLINED: <file:line> <why>.",
+        "",
+    ]
+    for i, c in enumerate(errors, 1):
+        where = f"{c['path']}:{c['line']}" if c.get("line") else c["path"]
+        out += [f"## Finding {i}: {where}", "", c["body"], ""]
+    return "\n".join(out)
+
+
+def fix_gate(gh: GitHub, api: Api, *, name: str, number: int, head: str,
+             errors: list[dict[str, Any]]) -> bool:
+    """Whether the review's ERROR findings get a fix run now, and on what.
+
+    A fix runs at once after the review, on the review's own workflow: the
+    agent's change goes to dev through a pull request of its own, which
+    automerge takes once its checks pass. It is held to the command budget
+    and the month's cap, as a /reviewer command is, and a dev head that is
+    itself a review fix is not fixed again. Sets the step outputs the
+    workflow reads, and writes the prompt."""
+    def no(reason: str) -> bool:
+        if errors:
+            print(f"No fix run: {reason}.")
+        set_output(fix="false")
+        return False
+
+    if not errors:
+        return no("no ERROR findings")
     try:
-        data = gh.graphql(query, {"owner": owner, "name": name, "number": number})
+        message = gh.get(f"commits/{head}").get("commit", {}).get("message", "")
+    except Failure:
+        message = ""
+    if FIX_BRANCH in message:
+        return no("the head is a review fix")
+    per_fix = env_float("REVIEW_BUDGET_PER_COMMAND_USD")
+    monthly = env_float("REVIEW_BUDGET_MONTHLY_USD")
+    model = json.loads(env("REVIEW_MODELS", "{}") or "{}").get("command")
+    if per_fix <= 0 or monthly <= 0 or not model:
+        return no("no command budget or model (REVIEW_BUDGET_PER_COMMAND_USD, REVIEW_MODELS)")
+    try:
+        spent = float(api.spend().get("cost_usd") or 0)
     except Failure as exc:
-        print(f"::warning::Could not list the review's threads, so its WARN threads stay open: {exc}")
-        return 0
-    threads = (((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads") or {}).get("nodes") or []
-    resolved = 0
-    for t in threads:
-        first = ((t.get("comments") or {}).get("nodes") or [{}])[0] or {}
-        if t.get("isResolved") or (first.get("pullRequestReview") or {}).get("databaseId") != review_id:
-            continue
-        if not str(first.get("body", "")).startswith(advisory):
-            continue
-        try:
-            gh.graphql(mutation, {"id": t["id"]})
-            resolved += 1
-        except Failure as exc:
-            print(f"::warning::Could not resolve a WARN thread, so it holds the promote: {exc}")
-    return resolved
+        return no(f"the month's spend could not be read: {exc}")
+    if spent + per_fix > monthly:
+        return no(f"this month's review spend ${spent:.2f} is at the monthly cap ${monthly:.2f}")
+    prompt = Path(env("RUNNER_TEMP", ".")) / "review-fix.md"
+    prompt.write_text(fix_prompt(errors, number), encoding="utf-8")
+    set_output(fix="true", model=model, budget=f"{per_fix:.2f}",
+               branch=f"{FIX_BRANCH}{number}-{head[:7]}", prompt=str(prompt))
+    return True
+
+
+def fix_record() -> int:
+    """Record the fix run, as a command run: its cost is Claude Code's own
+    figure, or its budget when it reported none."""
+    repository = env("GITHUB_REPOSITORY")
+    number = int(env("PR_NUMBER"))
+    cost = execution_cost(env("EXECUTION_FILE"))
+    if cost is None:
+        cost = env_float("BUDGET")
+        print(f"::warning::the fix reported no cost; recording its budget, ${cost:.2f}")
+    api = Api(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+    api.record({"repository": repository.split("/", 1)[-1], "pull_request": number,
+                "kind": "command", "outcome": "reviewed", "cost_usd": round(cost, 6)})
+    print(f"Recorded the fix of #{number}'s findings: ${cost:.4f}.")
+    return 0
 
 
 # ── chat and commands (review-command.yml) ───────────────────────────────
@@ -943,6 +985,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run", help="review the pull request the environment names")
     sub.add_parser("command-gate", help="whether the owner's command may run")
     sub.add_parser("command-record", help="record a command run and its cost")
+    sub.add_parser("fix-record", help="record a fix run of the review's ERROR findings")
     est = sub.add_parser("estimate", help="the dry-run: estimate reviews, call nothing paid")
     est.add_argument("pull_requests", nargs="+", metavar="OWNER/REPO#N")
     est.add_argument("--models", required=True, help='{"promote": model, "agent": model}')
@@ -959,6 +1002,8 @@ def main(argv: list[str] | None = None) -> int:
             return command_gate()
         if args.command == "command-record":
             return command_record()
+        if args.command == "fix-record":
+            return fix_record()
         return estimate(args)
     except Failure as exc:
         print(f"::error::{exc}")
