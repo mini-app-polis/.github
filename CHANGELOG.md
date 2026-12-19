@@ -1,3 +1,15 @@
+# [4.0.0](https://github.com/mini-app-polis/.github/compare/v3.64.0...v4.0.0) (2026-12-19)
+
+
+### Features
+
+* v4, the managed pipeline ([01ab866](https://github.com/mini-app-polis/.github/commit/01ab866d80113d2abd1878c0de656ecadf1a7421))
+
+
+### BREAKING CHANGES
+
+* every repository on the pipeline gets the agent, the reviewer and the dev fixer, and a run missing a secret they need fails in the new managed job instead of skipping them.
+
 # [3.64.0](https://github.com/mini-app-polis/.github/compare/v3.63.0...v3.64.0) (2026-12-19)
 
 
