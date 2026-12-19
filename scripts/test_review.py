@@ -209,13 +209,23 @@ class Compose(unittest.TestCase):
         return review.compose(self.review_input, **defaults)
 
     def test_inline_comments_with_severity_rule_and_suggestion(self) -> None:
+        self.review_input = {**self.review_input, "findings": [
+            {"path": "src/a.py", "line": 12, "severity": "ERROR", "rule": "CODE-001", "message": "Name it.", "suggestion": "retries = 3"},
+            *self.review_input["findings"][1:],
+        ]}
         body, comments = self.compose()
         self.assertEqual(len(comments), 3)
         self.assertEqual(comments[0]["line"], 12)
-        self.assertIn("**WARN** · CODE-001", comments[0]["body"])
+        self.assertIn("**ERROR** · CODE-001", comments[0]["body"])
         self.assertIn("```suggestion\nretries = 3\n```", comments[0]["body"])
         self.assertEqual((comments[1]["start_line"], comments[1]["line"]), (12, 14))
         self.assertNotIn("Filtered.", body + json.dumps(comments))
+
+    def test_warn_goes_in_the_body_with_its_suggestion(self) -> None:
+        body, comments = self.compose()
+        self.assertEqual([c["body"].split(" ")[0] for c in comments], ["**ERROR**", "**ERROR**"])
+        self.assertIn("- `src/a.py:12` **WARN** · CODE-001: Name it.", body)
+        self.assertIn("  retries = 3", body)
 
     def test_a_finding_outside_the_diff_is_a_file_thread_that_keeps_its_suggestion(self) -> None:
         self.review_input = {**self.review_input, "findings": [
@@ -245,19 +255,18 @@ class Compose(unittest.TestCase):
 
     def test_an_empty_suggestion_is_no_suggestion_block(self) -> None:
         self.review_input = {**self.review_input, "findings": [
-            {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "general", "message": "Wordy.", "suggestion": ""},
+            {"path": "src/a.py", "line": 12, "severity": "ERROR", "rule": "general", "message": "Wordy.", "suggestion": ""},
         ]}
         _, comments = self.compose()
         self.assertNotIn("```suggestion", comments[0]["body"])
 
-    def test_only_error_threads_are_said_to_hold_the_promote(self) -> None:
+    def test_a_warn_alone_makes_no_thread_and_holds_nothing(self) -> None:
         self.review_input = {**self.review_input, "findings": [
             {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "general", "message": "Name it."},
         ]}
         body, comments = self.compose()
-        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments, [])
         self.assertNotIn("holds the promote", body)
-        self.assertIn("WARN threads are resolved already", body)
 
     def test_the_summary_carries_task_checks_and_walkthrough(self) -> None:
         body, _ = self.compose(reviewed_from=LAST)
@@ -305,17 +314,6 @@ class Fakes(unittest.TestCase):
 
     def fake_http(self, method, url, *, headers=None, body=None, timeout=60):
         self.calls.append((method, url, body))
-        if url.endswith("/graphql"):
-            if "resolveReviewThread" in body["query"]:
-                return {"data": {"resolveReviewThread": {"thread": {"id": body["variables"]["id"]}}}}
-            return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
-                {"id": "T-warn", "isResolved": False, "comments": {"nodes": [
-                    {"body": "**WARN** · general\n\nHm.", "pullRequestReview": {"databaseId": 55}}]}},
-                {"id": "T-error", "isResolved": False, "comments": {"nodes": [
-                    {"body": "**ERROR** · general\n\nNo.", "pullRequestReview": {"databaseId": 55}}]}},
-                {"id": "T-old", "isResolved": False, "comments": {"nodes": [
-                    {"body": "**WARN** · general\n\nOld.", "pullRequestReview": {"databaseId": 54}}]}},
-            ]}}}}}
         if method == "POST" and url.endswith("/pulls/7/reviews"):
             return {"id": 55}
         if method == "GET" and f"/commits/{HEAD}" in url and "check-runs" not in url and not url.endswith("/status"):
@@ -364,7 +362,8 @@ class Run(Fakes):
         reviews = self.posted("/pulls/7/reviews")
         self.assertEqual(len(reviews), 1)
         self.assertEqual(reviews[0]["event"], "COMMENT")
-        self.assertEqual(reviews[0]["comments"][0]["line"], 2)
+        self.assertEqual(reviews[0]["comments"], [])
+        self.assertIn("**WARN** · general: Hm.", reviews[0]["body"])
         self.assertIn("- unit", reviews[0]["body"])
         self.assertNotIn("pipeline / review", reviews[0]["body"])
         model_call = [b for m, u, b in self.calls if "anthropic" in u][0]
@@ -377,12 +376,6 @@ class Run(Fakes):
         self.assertEqual(record["last_commit"], HEAD)
         self.assertEqual(record["findings"], {"error": 0, "warn": 1, "info": 0})
         self.assertAlmostEqual(record["cost_usd"], (100 * 2 + 50 * 10) / 1e6)
-
-    def test_the_reviews_warn_threads_are_resolved_and_its_errors_left_open(self) -> None:
-        self.assertEqual(self.go(), 0)
-        resolved = [b["variables"]["id"] for m, u, b in self.calls
-                    if u.endswith("/graphql") and "resolveReviewThread" in b["query"]]
-        self.assertEqual(resolved, ["T-warn"])
 
     def fix_outputs(self) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,9 +4,10 @@
 # pull request's run; scripts/review.py is the review (README, "The pull
 # request reviewer").
 #
-# It blocks through its findings, not its check. Each ERROR and WARN is a
-# review thread, and the main ruleset requires conversations resolved before
-# a merge, so an open finding holds the promote until it is resolved. The
+# It blocks through its findings, not its check. Each ERROR is a review
+# thread, and the main ruleset requires conversations resolved before a
+# merge, so an open finding holds the promote until it is resolved; WARN
+# and INFO go in the review body and hold nothing. The
 # job itself is not a required check and continues on error, so a failed
 # review leaves the pull request's checks as they were.
 #
