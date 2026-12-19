@@ -1,3 +1,10 @@
+# [3.64.0](https://github.com/mini-app-polis/.github/compare/v3.63.0...v3.64.0) (2026-12-19)
+
+
+### Features
+
+* **fix:** fix a failed dev push in the same run, as a pull request into dev ([da2a63f](https://github.com/mini-app-polis/.github/commit/da2a63f67566be2d665bac3ce2263836b4cc777b))
+
 # [3.63.0](https://github.com/mini-app-polis/.github/compare/v3.62.0...v3.63.0) (2026-12-19)
 
 
