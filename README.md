@@ -76,6 +76,10 @@ part silently. The loop:
 Every fix goes to `dev` through a pull request and automerge's green-checks
 gate; nothing commits to `dev` or `main` directly.
 
+A repository moves onto it by pinning `@v4`, the major in `pipeline.yaml`.
+One still pinned to `@v3` keeps working, without the `managed` job and
+without any later change.
+
 ### One commit, one run
 
 A commit's whole build is one workflow run. The pipeline is a single
