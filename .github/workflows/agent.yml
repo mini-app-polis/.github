@@ -35,10 +35,13 @@
 # python-test inputs the repository's own .github/workflows/ci.yml passes
 # (its typecheck, pytest-args, python-version and terraform-dir). The
 # prompt lists those same commands rather than a list of its own. When the
-# stage fails, the agent gets its output for one repair attempt, under its
-# own small budget (repair-budget-usd). If the stage still fails, the
-# branch is pushed so a person can look, no pull request is opened, and the
-# run reports failed.
+# stage fails, the agent gets its output and repairs the change, then the
+# stage runs again: up to three attempts, while the run's whole cost stays
+# under the task's budget plus repair-budget-usd, so the cap on one task is
+# unchanged. If the stage still fails, the branch is pushed so a person can
+# look, no pull request is opened, and the run reports failed with what
+# the agent last said it needs: task-manager-cog puts the task back in
+# progress.
 #
 # **Needs refining.** A task the agent finds unclear or undetermined is not
 # guessed at: the agent changes nothing and ends with one or more
@@ -175,7 +178,7 @@ on:
         type: string
         default: https://api.kaianolevine.com
       repair-budget-usd:
-        description: "The budget limit, in USD, for the one attempt to repair a change that fails CI's test stage. Unset: the organization's AGENT_REPAIR_BUDGET_USD variable, else 0.50."
+        description: "What repairs of a change that fails CI's test stage may add, in USD, to the task's budget: the repairs stop when the run's whole cost reaches budget_usd plus this. Unset: the organization's AGENT_REPAIR_BUDGET_USD variable, else 0.50."
         type: string
         default: ""
       postgres:
@@ -554,53 +557,84 @@ jobs:
           typecheck: ${{ steps.ci.outputs.typecheck }}
           terraform-dir: ${{ steps.ci.outputs.terraform-dir }}
 
-      # One repair attempt, in the same conversation, with the stage's output
-      # and a budget of its own.
+      - id: fleet
+        if: ${{ !inputs.dry_run && steps.decide.outputs.outcome == 'succeeded' && steps.checks.outcome == 'failure' }}
+        uses: $/.github/actions/fleet-scripts
+
+      # Repairs, in the same conversation, each with the stage's latest
+      # output, until the stage passes, three attempts are spent, or the
+      # run's whole cost reaches the task's budget plus REPAIR_BUDGET. The
+      # stage reruns from its own script (the first run set up its tools).
       - name: Repair the change
         id: repair
         if: ${{ !inputs.dry_run && steps.decide.outputs.outcome == 'succeeded' && steps.checks.outcome == 'failure' }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.AGENT_ANTHROPIC_API_KEY }}
           DISABLE_AUTOUPDATER: "1"
-          LOG: ${{ steps.checks.outputs.log }}
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          FIRST_COST: ${{ steps.decide.outputs.cost }}
+          FIRST_LOG: ${{ steps.checks.outputs.log }}
+          PYTHON_VERSION: ${{ steps.ci.outputs.python-version }}
+          PYTEST_ARGS: ${{ steps.ci.outputs.pytest-args }}
+          TYPECHECK: ${{ steps.ci.outputs.typecheck }}
+          TF_DIR: ${{ steps.ci.outputs.terraform-dir }}
+          MAX_REPAIRS: "3"
         run: |
           set +e
           source "$RUNNER_TEMP/tools.sh"
-          {
-            cat <<'PROMPT'
+          cap=$(awk -v a="$BUDGET" -v b="$REPAIR_BUDGET" 'BEGIN { printf "%.4f", a + b }')
+          spent="${FIRST_COST:-$BUDGET}"
+          repair_cost=0
+          log="$FIRST_LOG"
+          passed=false
+          attempts=0
+          for attempt in $(seq 1 "$MAX_REPAIRS"); do
+            left=$(awk -v c="$cap" -v s="$spent" 'BEGIN { printf "%.4f", c - s }')
+            if awk -v l="$left" 'BEGIN { exit !(l < 0.05) }'; then
+              echo "No budget left for a repair (\$${left} of \$${cap})."
+              break
+            fi
+            attempts=$attempt
+            {
+              cat <<'PROMPT'
           CI's test stage failed on your change. Fix the change so that the
           stage passes, within the task's Constraints and the rules above. Do
           not skip, weaken or delete a check or a test to make it pass. End
-          your final message as before. The stage's output, ending at the check
-          that failed:
+          your final message as before; if you cannot make it pass, say in
+          one or two sentences what you still need. The stage's output, ending
+          at the check that failed:
 
           PROMPT
-            tail -n 200 "$LOG"
-          } > "$RUNNER_TEMP/repair.md"
-          claude -p --continue \
-            --model "$MODEL" \
-            --max-budget-usd "$REPAIR_BUDGET" \
-            --max-turns 40 \
-            --output-format json \
-            --permission-mode dontAsk \
-            --allowedTools "${tools[@]}" \
-            < "$RUNNER_TEMP/repair.md" > "$RUNNER_TEMP/repair.json"
-          echo "exit=$?" >> "$GITHUB_OUTPUT"
-
-      - name: Regenerate facts.json after the repair
-        if: ${{ steps.repair.conclusion == 'success' && hashFiles('facts.yaml') != '' }}
-        run: uvx --from miniapppolis-common-utils facts generate
-
-      - name: CI's test stage after the repair
-        id: recheck
-        if: ${{ steps.repair.conclusion == 'success' }}
-        continue-on-error: true
-        uses: mini-app-polis/.github/.github/actions/python-checks@v3
-        with:
-          python-version: ${{ steps.ci.outputs.python-version }}
-          pytest-args: ${{ steps.ci.outputs.pytest-args }}
-          typecheck: ${{ steps.ci.outputs.typecheck }}
-          terraform-dir: ${{ steps.ci.outputs.terraform-dir }}
+              tail -n 200 "$log"
+            } > "$RUNNER_TEMP/repair.md"
+            claude -p --continue \
+              --model "$MODEL" \
+              --max-budget-usd "$left" \
+              --max-turns 40 \
+              --output-format json \
+              --permission-mode dontAsk \
+              --allowedTools "${tools[@]}" \
+              < "$RUNNER_TEMP/repair.md" > "$RUNNER_TEMP/repair.json"
+            cost=$(jq -r '.total_cost_usd // empty' "$RUNNER_TEMP/repair.json" 2>/dev/null)
+            cost="${cost:-$left}"
+            repair_cost=$(awk -v a="$repair_cost" -v b="$cost" 'BEGIN { printf "%.4f", a + b }')
+            spent=$(awk -v a="$spent" -v b="$cost" 'BEGIN { printf "%.4f", a + b }')
+            echo "Repair ${attempt}: \$${cost}; \$${spent} of \$${cap} spent."
+            if [ -f facts.yaml ]; then
+              uvx --from miniapppolis-common-utils facts generate
+            fi
+            log="$RUNNER_TEMP/repair-${attempt}-checks.log"
+            if LOG="$log" "$FLEET_DIR/.github/actions/python-checks/checks.sh"; then
+              passed=true
+              break
+            fi
+          done
+          {
+            echo "passed=$passed"
+            echo "attempts=$attempts"
+            echo "cost=$repair_cost"
+            echo "log=$log"
+          } >> "$GITHUB_OUTPUT"
 
       # How the run ended, with the test stage counted: what the steps after
       # this one read.
@@ -613,18 +647,19 @@ jobs:
           COST: ${{ steps.decide.outputs.cost }}
           CHECKS: ${{ steps.checks.outcome }}
           REPAIRED: ${{ steps.repair.conclusion }}
-          RECHECK: ${{ steps.recheck.outcome }}
-          LOG: ${{ steps.recheck.outputs.log || steps.checks.outputs.log }}
+          REPAIR_PASSED: ${{ steps.repair.outputs.passed }}
+          REPAIR_ATTEMPTS: ${{ steps.repair.outputs.attempts }}
+          REPAIR_COST: ${{ steps.repair.outputs.cost }}
+          LOG: ${{ steps.repair.outputs.log || steps.checks.outputs.log }}
           BRANCH: ${{ steps.inputs.outputs.branch }}
         run: |
           outcome="${DECIDED:-failed}"
           reason="$DECIDED_REASON"
           cost="$COST"
           push=false
-          if [ "$REPAIRED" = "success" ]; then
-            repair_cost=$(jq -r '.total_cost_usd // empty' "$RUNNER_TEMP/repair.json" 2>/dev/null)
-            if [ -n "$repair_cost" ]; then
-              cost=$(awk -v a="${cost:-0}" -v b="$repair_cost" 'BEGIN { printf "%.4f", a + b }')
+          if [ "$REPAIRED" = "success" ] && [ "${REPAIR_ATTEMPTS:-0}" -gt 0 ]; then
+            if [ -n "$REPAIR_COST" ]; then
+              cost=$(awk -v a="${cost:-0}" -v b="$REPAIR_COST" 'BEGIN { printf "%.4f", a + b }')
             fi
             # The repair's Done when answers, when it gave them, are the ones
             # that describe the change as it is pushed.
@@ -641,10 +676,15 @@ jobs:
             if git status --porcelain | grep -q ' \.github/workflows/'; then
               outcome=failed
               reason="the repair changed a workflow file, which it may not"
-            elif [ "$RECHECK" != "success" ]; then
+            elif [ "$REPAIR_PASSED" != "true" ]; then
               outcome=failed
               push=true
-              reason="CI's test stage failed after one repair attempt (${failed_check:-see the workflow run}); the change is on branch ${BRANCH}, with no pull request"
+              needs=""
+              if [ "${REPAIR_ATTEMPTS:-0}" -gt 0 ]; then
+                needs=$(jq -r '.result // empty' "$RUNNER_TEMP/repair.json" 2>/dev/null \
+                  | grep -v '^ANSWER:\|^COMMIT:' | tail -c 800)
+              fi
+              reason="CI's test stage failed after ${REPAIR_ATTEMPTS:-0} repair attempt(s) within the task's budget (${failed_check:-see the workflow run}); the change is on branch ${BRANCH}, with no pull request${needs:+. The agent says: ${needs}}"
             fi
           fi
           if [ "$outcome" = "succeeded" ]; then
