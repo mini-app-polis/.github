@@ -1,3 +1,15 @@
+# [3.63.0](https://github.com/mini-app-polis/.github/compare/v3.62.0...v3.63.0) (2026-12-19)
+
+
+### Bug Fixes
+
+* **review:** WARN and INFO go in the review body and hold nothing; only ERROR findings are threads ([2806f7c](https://github.com/mini-app-polis/.github/commit/2806f7c0384c229c971478253a3119f561e47e53))
+
+
+### Features
+
+* **review:** fix the review's ERROR findings in the same run, as a pull request into dev ([d05c74c](https://github.com/mini-app-polis/.github/commit/d05c74c9a876326733de8bfc266d2a8695bd208b))
+
 # [3.62.0](https://github.com/mini-app-polis/.github/compare/v3.61.0...v3.62.0) (2026-12-19)
 
 
