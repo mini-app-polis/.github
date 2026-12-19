@@ -185,6 +185,10 @@ class GitHub:
         return http("POST", f"{self.api}/repos/{self.repository}/{path}",
                     headers=self.headers, body=body)
 
+    def patch(self, path: str, body: Any) -> Any:
+        return http("PATCH", f"{self.api}/repos/{self.repository}/{path}",
+                    headers=self.headers, body=body)
+
     def pages(self, path: str, limit: int = 30) -> list[Any]:
         out: list[Any] = []
         sep = "&" if "?" in path else "?"

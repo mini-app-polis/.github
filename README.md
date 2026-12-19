@@ -2705,6 +2705,44 @@ A `remember:` reply writes nothing when it is made; the harvest reads it.
 Whether a suggestion was applied or dismissed is not read: GitHub records
 neither on the comment.
 
+## The dev fixer
+
+`.github/workflows/fix.yml` fixes a push to `dev` that failed its stages,
+in the same run: the pipeline calls it last on every push to `dev`, and
+`scripts/fix.py` decides. No board task is filed; the fix is the run's.
+
+- **What is fixed.** A failure that is not transient, on a commit that is
+  still `dev`'s head, with a promote open and no fix pull request open. A
+  run whose every failed job's log matches a transient cause
+  (`scripts/transient-causes.json`) is left to the task manager's hourly
+  sweep, which reruns it once. A failed dependency audit or security job is
+  dependency-fix's. A commit that merged a fix, a review fix or an agent's
+  change is left for a person, so a fix never fixes its own failure.
+- **How.** Claude Code on the failed commit, with the end of each failed
+  job's log, under the reviewer's command budget
+  (`REVIEW_BUDGET_PER_COMMAND_USD`) and the month's cap
+  (`REVIEW_BUDGET_MONTHLY_USD`). It may not touch `.github/workflows` or
+  weaken a check. Just before it pushes, `dev`'s head is checked again; if
+  `dev` has moved, it stands down. Otherwise the change goes on a
+  `fix/dev-<sha>` branch and a pull request into `dev`, opened as the agent
+  App so its checks run and automerge takes it, and the promote is told
+  `Fixing: <run>, <pull request>`. A failure it declines is said on the
+  promote. Its cost is recorded against the promote, as a command run.
+- **One at a time.** One fixer a repository: a concurrency group, and no
+  fix while a fix pull request is open.
+- **Standing down.** On a push to `dev` whose stages passed, each open fix
+  pull request made for an older commit is closed, since its failure is
+  gone.
+- **Working sessions.** While a fix pull request is open for a failure, a
+  cowork session leaves that failure alone. Closing the pull request hands
+  it back.
+- **There is no grace period.** The fixer starts as soon as the stages fail;
+  a person's own push first makes it stand down.
+
+The agent App needs Actions read on its installation to read the run's
+jobs and logs. A caller without the App or the reviewer's keys is not
+fixed.
+
 ## Fleet-wide re-locks
 
 Two workflows here are not called by anything. They run in this repository,

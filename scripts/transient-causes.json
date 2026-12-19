@@ -1,0 +1,34 @@
+{
+  "_comment": "Failures a rerun clears. A failed dev push whose every failed job's log matches one of these is left to the task manager's hourly rerun, not fixed. Each pattern is a Python regular expression, matched case-insensitively against the end of a job's log. never_jobs: failed jobs by these names are never fixed (dependency-fix owns them).",
+  "causes": {
+    "network": [
+      "Could not resolve host",
+      "Temporary failure in name resolution",
+      "Failed to connect to [^ ]+ port \\d+",
+      "Could not connect to server",
+      "Connection (timed out|reset by peer|refused)",
+      "ECONNRESET|ETIMEDOUT|EAI_AGAIN",
+      "TLS handshake timeout",
+      "RPC failed; curl \\d+"
+    ],
+    "runner": [
+      "The runner has received a shutdown signal",
+      "lost communication with the server",
+      "No space left on device"
+    ],
+    "rate-limit": [
+      "API rate limit exceeded",
+      "secondary rate limit",
+      "HTTP (Error )?429|Too Many Requests"
+    ],
+    "service": [
+      "HTTP (Error )?50[234]\\b",
+      "502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out"
+    ],
+    "not-yet-published": [
+      "Because there is no version of miniapppolis-",
+      "No matching version found for @mini-app-polis/"
+    ]
+  },
+  "never_jobs": ["dependency-audit", "security"]
+}
