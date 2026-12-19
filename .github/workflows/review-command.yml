@@ -23,7 +23,7 @@
 #   permissions: {}
 #   jobs:
 #     command:
-#       uses: mini-app-polis/.github/.github/workflows/review-command.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/review-command.yml@v4
 #       permissions:
 #         contents: write
 #         pull-requests: write

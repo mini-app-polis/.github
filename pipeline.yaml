@@ -4,7 +4,7 @@
 
 # The major every repository's caller pins: pipeline.yml@v<current_major>.
 # infra's organization ruleset requires required.yml from the same tag.
-current_major: 3
+current_major: 4
 
 # The repositories a new major runs on first, before the rest of the fleet:
 # one of each kind the pipeline deploys (a Lambda cog, both Railway APIs, a

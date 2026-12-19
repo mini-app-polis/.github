@@ -12,7 +12,7 @@
 #         id-token: write
 #         packages: write
 #         statuses: write
-#       uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v4
 #       with:
 #         profile: python-service
 #         lambda-handler: watcher_cog.handler.lambda_handler
@@ -54,6 +54,9 @@
 #   promote pull        review too (review.yml): one capped model call
 #   requests            posted as a GitHub review, its findings threads
 #                       that hold the promote until resolved
+#   every run but       managed: fails when a secret the agent, reviewer
+#   Dependabot's        or dev fixer needs is missing (README, "A managed
+#                       pipeline")
 #   push to dev         fix (fix.yml): stages failed, not transiently:
 #   (stages failed)     Claude Code fixes it in the run, as a pull request
 #                       into dev; stages passed: older fixes are closed
@@ -607,6 +610,34 @@ jobs:
       anthropic-api-key: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
       agent-app-client-id: ${{ secrets.AGENT_APP_CLIENT_ID }}
       agent-app-private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+
+  # The managed pipeline (README, "A managed pipeline"): every repository on
+  # it has what the agent, the reviewer and the dev fixer need. A run whose
+  # repository is missing one of those secrets fails here, where v3 skipped
+  # that part silently. Dependabot's runs have only Dependabot secrets, so
+  # they are not held to it. Nothing waits on the job.
+  managed:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The managed pipeline's secrets are present
+        env:
+          AGENT_APP_CLIENT_ID: ${{ secrets.AGENT_APP_CLIENT_ID }}
+          AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          REVIEWER_API_KEY: ${{ secrets.REVIEWER_API_KEY }}
+          REVIEWER_ANTHROPIC_API_KEY: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
+        run: |
+          missing=""
+          for name in AGENT_APP_CLIENT_ID AGENT_APP_PRIVATE_KEY REVIEWER_API_KEY REVIEWER_ANTHROPIC_API_KEY; do
+            [ -n "${!name}" ] || missing="${missing} ${name}"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::The managed pipeline needs these secrets, from the organisation's Doppler sync:${missing}"
+            exit 1
+          fi
+          echo "Every secret the managed pipeline needs is here."
 
   # The dev fixer (fix.yml): on a push to dev whose stages failed, Claude
   # Code fixes it in this run and opens a pull request into dev; on one whose

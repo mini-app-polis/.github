@@ -22,7 +22,7 @@
 #
 # Usage, as a step after a checkout:
 #
-#   - uses: mini-app-polis/.github/.github/actions/python-checks@v3
+#   - uses: mini-app-polis/.github/.github/actions/python-checks@v4
 #     with:
 #       pytest-args: "--cov=my_cog --cov-report=term-missing"
 #       typecheck: "uv run mypy src/"

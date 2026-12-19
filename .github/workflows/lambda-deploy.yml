@@ -27,7 +27,7 @@
 #     permissions:
 #       id-token: write
 #       contents: read
-#     uses: mini-app-polis/.github/.github/workflows/lambda-deploy.yml@v3
+#     uses: mini-app-polis/.github/.github/workflows/lambda-deploy.yml@v4
 #     with:
 #       ref: ${{ needs.release.outputs.tag }}
 #       handler: deejay_cog.worker.lambda_handler
@@ -161,7 +161,7 @@ jobs:
       TRIGGER: ${{ inputs.trigger }}
       # Hand-maintained, bumped when a major tag is cut — see evaluate.yml
       # for why github.job_workflow_sha cannot stand in for it.
-      WORKFLOW_VERSION: v3
+      WORKFLOW_VERSION: v4
     steps:
       - name: Resolve the source
         id: source

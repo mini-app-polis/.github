@@ -21,7 +21,7 @@
 #
 # Usage, as a step after a checkout with fetch-depth: 0:
 #
-#   - uses: mini-app-polis/.github/.github/actions/semantic-release@v3
+#   - uses: mini-app-polis/.github/.github/actions/semantic-release@v4
 #     with:
 #       github-token: ${{ secrets.GITHUB_TOKEN }}
 #

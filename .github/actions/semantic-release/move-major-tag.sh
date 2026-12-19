@@ -2,7 +2,7 @@
 #
 # Move the major tag onto the release semantic-release just cut.
 #
-# Consumers pin a major — `uses: mini-app-polis/.github/.../evaluate.yml@v3` —
+# Consumers pin a major — `uses: mini-app-polis/.github/.../evaluate.yml@v4` —
 # because pinning an exact patch would mean a pull request in thirteen repos
 # for every fix. semantic-release does not maintain that tag: it creates
 # v3.0.1 and stops. Somebody then has to force-push v3 onto it.

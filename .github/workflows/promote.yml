@@ -36,7 +36,7 @@
 #     contents: read
 #   jobs:
 #     promote:
-#       uses: mini-app-polis/.github/.github/workflows/promote.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/promote.yml@v4
 #       secrets: inherit
 
 name: promote

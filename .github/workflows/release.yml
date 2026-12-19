@@ -17,7 +17,7 @@
 #         contents: write
 #         issues: write
 #         pull-requests: write
-#       uses: mini-app-polis/.github/.github/workflows/release.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/release.yml@v4
 #
 # Run by hand from the Actions tab, it is a dry run of this repository's
 # own next release, and nothing else: it changes nothing.

@@ -38,7 +38,7 @@ jobs:
   # read from its files (detect-language.yml). Named in full at the current
   # major's tag, like security.yml below.
   language:
-    uses: mini-app-polis/.github/.github/workflows/detect-language.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/detect-language.yml@v4
     permissions:
       contents: read
 
@@ -48,7 +48,7 @@ jobs:
   # ruleset runs this file from.
   security:
     needs: language
-    uses: mini-app-polis/.github/.github/workflows/security.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/security.yml@v4
     permissions:
       contents: read
     with:
