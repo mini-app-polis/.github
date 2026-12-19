@@ -1,3 +1,10 @@
+# [3.62.0](https://github.com/mini-app-polis/.github/compare/v3.61.0...v3.62.0) (2026-12-19)
+
+
+### Features
+
+* **agent:** repair a failing change until the stage passes or the task's budget is spent ([f6b1480](https://github.com/mini-app-polis/.github/commit/f6b14806c60cef76a3b7d9808692f4d64b85b68b))
+
 # [3.61.0](https://github.com/mini-app-polis/.github/compare/v3.60.0...v3.61.0) (2026-12-18)
 
 
