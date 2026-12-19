@@ -34,7 +34,7 @@
 #   jobs:
 #     release-check:
 #       needs: [verify]
-#       uses: mini-app-polis/.github/.github/workflows/stages-release-check.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/stages-release-check.yml@v4
 #       with:
 #         commands: uv run pytest tests/release_check
 #         aws-role-arn: ${{ vars.AWS_RELEASE_CHECK_ROLE_ARN }}

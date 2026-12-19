@@ -35,7 +35,7 @@
 #     evaluate:
 #       needs: [test, security]
 #       if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-#       uses: mini-app-polis/.github/.github/workflows/evaluate.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/evaluate.yml@v4
 #       secrets:
 #         api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 
@@ -118,7 +118,7 @@ jobs:
           # was supposed to print came out as "evaluate.yml @" and told
           # nobody anything. The literal is dull and it works; the SHA is
           # appended only if GitHub ever starts populating it.
-          WORKFLOW_VERSION: v3
+          WORKFLOW_VERSION: v4
           JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
         run: |
           set -euo pipefail

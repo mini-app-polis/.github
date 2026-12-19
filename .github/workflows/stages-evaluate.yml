@@ -50,7 +50,7 @@
 #       needs: [build]
 #       if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository && inputs.profile != 'terraform-infra'
 #       permissions: {}
-#       uses: mini-app-polis/.github/.github/workflows/stages-evaluate.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/stages-evaluate.yml@v4
 #       with:
 #         phase: pull-request
 #         sha: ${{ github.event.pull_request.head.sha }}
@@ -61,7 +61,7 @@
 #       needs: [build]
 #       if: github.ref == 'refs/heads/main' && github.event_name == 'push'
 #       permissions: {}
-#       uses: mini-app-polis/.github/.github/workflows/stages-evaluate.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/stages-evaluate.yml@v4
 #       with:
 #         phase: pre-release
 #         sha: ${{ github.sha }}
@@ -72,7 +72,7 @@
 #       needs: [release, verify]
 #       if: always() && needs.release.result == 'success' && (needs.release.outputs.published != 'true' || needs.verify.result == 'success')
 #       permissions: {}
-#       uses: mini-app-polis/.github/.github/workflows/stages-evaluate.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/stages-evaluate.yml@v4
 #       with:
 #         phase: post-release
 #         published: ${{ needs.release.outputs.published }}

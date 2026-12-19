@@ -117,7 +117,7 @@
 #     cancel-in-progress: false
 #   jobs:
 #     agent:
-#       uses: mini-app-polis/.github/.github/workflows/agent.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/agent.yml@v4
 #       with:
 #         run_id: ${{ inputs.run_id }}
 #         task_id: ${{ inputs.task_id }}
@@ -377,7 +377,7 @@ jobs:
       - name: List CI's test stage
         id: checks-list
         if: hashFiles('uv.lock') != ''
-        uses: mini-app-polis/.github/.github/actions/python-checks@v3
+        uses: mini-app-polis/.github/.github/actions/python-checks@v4
         with:
           print-only: "true"
           python-version: ${{ steps.ci.outputs.python-version }}
@@ -550,7 +550,7 @@ jobs:
         id: checks
         if: ${{ hashFiles('uv.lock') != '' && (inputs.dry_run || steps.decide.outputs.outcome == 'succeeded') }}
         continue-on-error: true
-        uses: mini-app-polis/.github/.github/actions/python-checks@v3
+        uses: mini-app-polis/.github/.github/actions/python-checks@v4
         with:
           python-version: ${{ steps.ci.outputs.python-version }}
           pytest-args: ${{ steps.ci.outputs.pytest-args }}

@@ -18,7 +18,7 @@
 #         contents: read
 #         id-token: write # plan, for terraform-infra
 #         pull-requests: read # plan, for terraform-infra
-#       uses: mini-app-polis/.github/.github/workflows/stages-test.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/stages-test.yml@v4
 #       with:
 #         profile: api-service
 #         postgres-image: pgvector/pgvector:pg16

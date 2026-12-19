@@ -54,7 +54,7 @@
 #     statuses: read
 #   jobs:
 #     automerge:
-#       uses: mini-app-polis/.github/.github/workflows/automerge.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/automerge.yml@v4
 #       secrets: inherit
 
 name: automerge

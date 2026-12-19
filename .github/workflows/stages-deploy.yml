@@ -62,7 +62,7 @@
 #         id-token: write
 #         packages: write
 #         pull-requests: read
-#       uses: mini-app-polis/.github/.github/workflows/stages-deploy.yml@v3
+#       uses: mini-app-polis/.github/.github/workflows/stages-deploy.yml@v4
 #       with:
 #         profile: api-service
 #         environment: production

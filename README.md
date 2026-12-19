@@ -53,6 +53,29 @@ canary repositories, the soak period and the repositories already moved
 onto it) live in `pipeline.yaml` at the root of this repository. Conformance rules read
 them from there; nothing else restates them.
 
+### A managed pipeline (v4)
+
+From v4 the pipeline is managed: work reaches `dev` and the owner's part is
+approving the promote. Every repository on it gets the whole loop, and the
+pipeline's `managed` job fails a run whose repository is missing a secret
+the loop needs (`AGENT_APP_CLIENT_ID`, `AGENT_APP_PRIVATE_KEY`,
+`REVIEWER_API_KEY`, `REVIEWER_ANTHROPIC_API_KEY`), where v3 skipped that
+part silently. The loop:
+
+- **Implement.** The task manager dispatches Ready tasks to the shared agent
+  (`agent.yml`), which opens a pull request into `dev` ("Shared agent").
+- **Repair.** The agent repairs its own failing change within the task's
+  budget before it hands back.
+- **Rerun.** The task manager reruns a transient CI failure once, with no
+  model call.
+- **Fix.** A push to `dev` that fails its stages is fixed in the same run,
+  as a pull request into `dev` ("The dev fixer").
+- **Review.** A promote is reviewed against the coding standards, and its
+  ERROR findings are fixed in the review run ("The pull request reviewer").
+
+Every fix goes to `dev` through a pull request and automerge's green-checks
+gate; nothing commits to `dev` or `main` directly.
+
 ### One commit, one run
 
 A commit's whole build is one workflow run. The pipeline is a single
@@ -82,7 +105,7 @@ jobs:
       id-token: write
       packages: write
       statuses: write
-    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3 # v<current_major> in pipeline.yaml
+    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v4 # v<current_major> in pipeline.yaml
     with:
       profile: python-service
       lambda-handler: watcher_cog.handler.lambda_handler
@@ -1043,7 +1066,7 @@ it, so the promotion can still merge. The result is also written as the
 commit status `pipeline/release-check (development)`.
 
 ```yaml
-    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/pipeline.yml@v4
     with:
       profile: python-service
       # ...
@@ -1082,7 +1105,7 @@ it re-locks the fleet onto the release (see commons-update):
       contents: read
       id-token: write
     steps:
-      - uses: mini-app-polis/.github/.github/actions/pypi-publish@v3
+      - uses: mini-app-polis/.github/.github/actions/pypi-publish@v4
         with:
           artifact-name: ${{ needs.pipeline.outputs.artifact-name }}
           artifact-digest: ${{ needs.pipeline.outputs.artifact-digest }}
@@ -1092,7 +1115,7 @@ it re-locks the fleet onto the release (see commons-update):
     needs: [pipeline, publish]
     permissions:
       contents: read
-    uses: mini-app-polis/.github/.github/workflows/commons-update.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/commons-update.yml@v4
     with:
       package: miniapppolis-common-utils
       version: ${{ needs.pipeline.outputs.version }}
@@ -1311,7 +1334,7 @@ No evaluation job uses the run's token, so each is called with
 ```
 
 **From `evaluate.yml`.** The fleet's `ci.yml` `evaluate` jobs keep calling
-`evaluate.yml@v3`, which is unchanged: it asks for an evaluation of `main`
+`evaluate.yml@v4`, which is unchanged: it asks for an evaluation of `main`
 and does not wait, and its callers need do nothing. A repository moves to
 the evaluation stages when it moves onto `pipeline.yml`, in the same change
 that drops its own `evaluate` job: `evaluate-pre` and `evaluate-post` replace
@@ -1980,7 +2003,7 @@ jobs:
   evaluate:
     needs: release
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: mini-app-polis/.github/.github/workflows/evaluate.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/evaluate.yml@v4
     secrets:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 ```
@@ -2061,7 +2084,7 @@ agent's change before it opens a pull request. Its uv is the release
 ```yaml
 jobs:
   test:
-    uses: mini-app-polis/.github/.github/workflows/python-test.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/python-test.yml@v4
 ```
 
 In the canonical pipeline, `stages-test.yml` takes this job's place. It
@@ -2099,7 +2122,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: mini-app-polis/.github/.github/workflows/release.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/release.yml@v4
 ```
 
 A repository whose `main` ruleset refuses direct pushes passes the promote
@@ -2117,7 +2140,7 @@ install before it, a dispatch after it) keeps its job and replaces its
 semantic-release install and run with the action:
 
 ```yaml
-      - uses: mini-app-polis/.github/.github/actions/semantic-release@v3
+      - uses: mini-app-polis/.github/.github/actions/semantic-release@v4
         id: release
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -2184,7 +2207,7 @@ publishes something puts that publish, and any notice after it, in steps of
 its own after the release step, on `published`:
 
 ```yaml
-      - uses: mini-app-polis/.github/.github/actions/semantic-release@v3
+      - uses: mini-app-polis/.github/.github/actions/semantic-release@v4
         id: release
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -2249,7 +2272,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    uses: mini-app-polis/.github/.github/workflows/lambda-deploy.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/lambda-deploy.yml@v4
     with:
       ref: ${{ needs.release.outputs.tag }}
       handler: deejay_cog.worker.lambda_handler
@@ -2319,7 +2342,7 @@ permissions:
   contents: read
 jobs:
   plan:
-    uses: mini-app-polis/.github/.github/workflows/railway-plan.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/railway-plan.yml@v4
     secrets:
       railway-token: ${{ secrets.RAILWAY_TOKEN }}
 
@@ -2335,7 +2358,7 @@ permissions:
 jobs:
   apply:
     if: github.ref_name == 'main'
-    uses: mini-app-polis/.github/.github/workflows/railway-apply.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/railway-apply.yml@v4
     secrets:
       railway-token: ${{ secrets.RAILWAY_TOKEN }}
 ```
@@ -2400,7 +2423,7 @@ permissions:
   contents: read
 jobs:
   promote:
-    uses: mini-app-polis/.github/.github/workflows/promote.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/promote.yml@v4
     secrets: inherit
 ```
 
@@ -2433,7 +2456,7 @@ permissions:
   statuses: read
 jobs:
   automerge:
-    uses: mini-app-polis/.github/.github/workflows/automerge.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/automerge.yml@v4
     secrets: inherit
 ```
 
@@ -2660,7 +2683,7 @@ on:
 permissions: {}
 jobs:
   command:
-    uses: mini-app-polis/.github/.github/workflows/review-command.yml@v3
+    uses: mini-app-polis/.github/.github/workflows/review-command.yml@v4
     permissions:
       contents: write
       pull-requests: write
@@ -2874,7 +2897,7 @@ installed on it and its `dev` lock resolves the package.
 
 ## Versioning
 
-Consumers pin a major — `evaluate.yml@v3`, `security.yml@v2` — and that tag
+Consumers pin a major — `evaluate.yml@v4`, `security.yml@v2` — and that tag
 moves. semantic-release cuts `v3.0.1` from the commit messages, and
 `scripts/move-major-tag.sh` runs as its `successCmd` to force-push `v3` onto
 it (the work is the release action's `move-major-tag.sh`, which the action
@@ -2886,10 +2909,12 @@ correctly stays put.
 |---|---|
 | `v1` | `security.yml` only, before the osv-scanner swap |
 | `v2` | `security.yml` before the GitHub advisory pass |
-| `v3` | `security.yml` with the GitHub advisory pass, plus `evaluate.yml`, `python-test.yml` and `lambda-deploy.yml`. Moves with each release |
+| `v3` | `security.yml` with the GitHub advisory pass, plus `evaluate.yml`, `python-test.yml` and `lambda-deploy.yml`, then the canonical pipeline. No longer moves |
+| `v4` | The managed pipeline: v3's, with the agent, reviewer and dev fixer required on every repository ("A managed pipeline"). Moves with each release |
 
 `v2` no longer moves, so its `security.yml` lacks the GitHub advisory pass
-(see "Advisory sources"); a repo calling `security.yml` pins `v3`.
+(see "Advisory sources"). `v3` stops moving too: a repository still on it
+keeps working, without the managed pipeline's requirement or any later fix.
 
 ### Why this is automated rather than documented
 

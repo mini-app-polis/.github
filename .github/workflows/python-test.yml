@@ -13,7 +13,7 @@
 # Usage, as the `test` job in a repo's ci.yml (CD-026):
 #
 #   test:
-#     uses: mini-app-polis/.github/.github/workflows/python-test.yml@v3
+#     uses: mini-app-polis/.github/.github/workflows/python-test.yml@v4
 
 name: python-test
 
@@ -77,7 +77,7 @@ jobs:
     permissions:
       contents: read
     env:
-      WORKFLOW_VERSION: v3
+      WORKFLOW_VERSION: v4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -89,7 +89,7 @@ jobs:
           echo "python-test.yml ${WORKFLOW_VERSION}: python ${PYTHON_VERSION}"
 
       - name: Test stage
-        uses: mini-app-polis/.github/.github/actions/python-checks@v3
+        uses: mini-app-polis/.github/.github/actions/python-checks@v4
         with:
           python-version: ${{ inputs.python-version }}
           pytest-args: ${{ inputs.pytest-args }}
