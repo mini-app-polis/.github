@@ -556,6 +556,8 @@ jobs:
           persist-credentials: false
       - name: Every review, skip and record case decides as it should
         run: python3 scripts/test_review.py
+      - name: The dev fixer fixes, stands down and leaves alone as it should
+        run: python3 scripts/test_fix.py
       - name: The harvest drops rejections, carries remember replies and makes no call on a dry-run
         run: python3 scripts/test_harvest.py
       - name: The npm dependency fix re-locks, raises or overrides as it should

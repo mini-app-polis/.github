@@ -54,6 +54,9 @@
 #   promote pull        review too (review.yml): one capped model call
 #   requests            posted as a GitHub review, its findings threads
 #                       that hold the promote until resolved
+#   push to dev         fix (fix.yml): stages failed, not transiently:
+#   (stages failed)     Claude Code fixes it in the run, as a pull request
+#                       into dev; stages passed: older fixes are closed
 #
 #   shared-workflows    this repository: self-test (workflow static
 #                       analysis and the stages against a fixture per
@@ -85,8 +88,10 @@
 #   RAILWAY_TOKEN_DEVELOPMENT       development's project tokens;
 #                                   railway-cron: production's alone
 #   CLOUDFLARE_PAGES_API_TOKEN      astro-site
-#   REVIEWER_API_KEY,               review: records each review run and
-#   REVIEWER_ANTHROPIC_API_KEY      reads the month's spend; the model key
+#   REVIEWER_API_KEY,               review and fix: record each run and
+#   REVIEWER_ANTHROPIC_API_KEY      read the month's spend; the model key
+#   AGENT_APP_CLIENT_ID,            review and fix: the App a fix is pushed
+#   AGENT_APP_PRIVATE_KEY           and opened as
 #
 # The inputs are the stage workflows' own, by the same names and with the
 # same defaults; each stage's description says what an input means. Where a
@@ -597,6 +602,25 @@ jobs:
     uses: $/.github/workflows/review.yml
     with:
       severities: ${{ inputs.review-severities }}
+    secrets:
+      api-key: ${{ secrets.REVIEWER_API_KEY }}
+      anthropic-api-key: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
+      agent-app-client-id: ${{ secrets.AGENT_APP_CLIENT_ID }}
+      agent-app-private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+
+  # The dev fixer (fix.yml): on a push to dev whose stages failed, Claude
+  # Code fixes it in this run and opens a pull request into dev; on one whose
+  # stages passed, older fix pull requests are closed. Nothing waits on it.
+  fix:
+    needs: stages
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
+      (needs.stages.result == 'failure' || needs.stages.result == 'success')
+    permissions:
+      contents: read
+    uses: $/.github/workflows/fix.yml
+    with:
+      stages-result: ${{ needs.stages.result }}
     secrets:
       api-key: ${{ secrets.REVIEWER_API_KEY }}
       anthropic-api-key: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}

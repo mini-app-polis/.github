@@ -1,0 +1,245 @@
+# The dev fixer: when a push to dev fails its stages, Claude Code fixes it
+# in the same run, and the change goes to dev through a pull request of its
+# own. pipeline.yml calls it last on a push to dev; scripts/fix.py decides
+# (README, "The dev fixer").
+#
+# **What is fixed.** A failure that is not transient (scripts/
+# transient-causes.json: the task manager reruns those once), not a
+# dependency audit or security job (dependency-fix's), and not on a commit
+# that merged a fix or an agent's change. Only while the commit is still
+# dev's head, a promote is open, and no fix pull request is open: one fixer
+# a repository. It is held to the reviewer's command budget and month's cap,
+# and recorded against the promote.
+#
+# **How.** Claude Code on the failed commit with the failed jobs' logs. Just
+# before it pushes, dev's head is checked again: when dev has moved, it
+# stands down. Otherwise the change goes on a fix/dev- branch and a pull
+# request into dev, opened as the agent App so its checks run and automerge
+# takes it, and the promote is told "Fixing: <run>, <pull request>". A
+# failure the run declines is said on the promote. Closing the fix pull
+# request hands the failure back to a person.
+#
+# **Stand-down.** On a push to dev whose stages passed, each open fix pull
+# request made for an older commit is closed: its failure is gone.
+#
+# What it reads, all the organization's, synced from Doppler: the
+# reviewer's secrets and variables (review.yml), and the agent App's
+# (AGENT_APP_CLIENT_ID, AGENT_APP_PRIVATE_KEY), whose token reads the run's
+# jobs and logs and pushes and opens the fix. A caller without them is not
+# fixed.
+
+name: fix
+
+on:
+  workflow_call:
+    inputs:
+      stages-result:
+        description: "The stages' result on this push: failure is fixed, success stands older fixes down."
+        type: string
+        required: true
+      api-url:
+        description: "The API that records the fix run and reads the month's spend."
+        type: string
+        default: "https://api.kaianolevine.com"
+    secrets:
+      api-key:
+        description: "REVIEWER_API_KEY."
+        required: false
+      anthropic-api-key:
+        description: "REVIEWER_ANTHROPIC_API_KEY."
+        required: false
+      agent-app-client-id:
+        description: "AGENT_APP_CLIENT_ID."
+        required: false
+      agent-app-private-key:
+        description: "AGENT_APP_PRIVATE_KEY."
+        required: false
+
+permissions: {}
+
+jobs:
+  fix:
+    name: fix
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    # One fixer a repository at a time; a later push waits.
+    concurrency:
+      group: fix-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check for the agent App
+        id: app
+        env:
+          CLIENT_ID: ${{ secrets.agent-app-client-id }}
+        run: |
+          if [ -n "$CLIENT_ID" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::No agent App (AGENT_APP_CLIENT_ID): no dev fixer."; fi
+
+      - name: Mint the agent App's token
+        id: app-token
+        if: steps.app.outputs.present == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.agent-app-client-id }}
+          private-key: ${{ secrets.agent-app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: read
+          permission-contents: write
+          permission-pull-requests: write
+
+      - id: fleet
+        if: steps.app.outputs.present == 'true'
+        uses: $/.github/actions/fleet-scripts
+
+      - name: Stand older fixes down
+        if: steps.app.outputs.present == 'true' && inputs.stages-result == 'success'
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_SHA: ${{ github.sha }}
+        run: python3 "${FLEET_DIR}/scripts/fix.py" stand-down
+
+      - name: Decide whether to fix
+        id: gate
+        if: steps.app.outputs.present == 'true' && inputs.stages-result == 'failure'
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          API_URL: ${{ inputs.api-url }}
+          API_KEY: ${{ secrets.api-key }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+          REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
+          REVIEW_BUDGET_PER_COMMAND_USD: ${{ vars.REVIEW_BUDGET_PER_COMMAND_USD }}
+          REVIEW_BUDGET_MONTHLY_USD: ${{ vars.REVIEW_BUDGET_MONTHLY_USD }}
+        run: python3 "${FLEET_DIR}/scripts/fix.py" gate
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.fix == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.gate.outputs.fix == 'true'
+        with:
+          node-version: "22"
+
+      - name: Install Claude Code
+        if: steps.gate.outputs.fix == 'true'
+        run: npm install -g "@anthropic-ai/claude-code@2.1.296"
+
+      - name: Fix the failure
+        id: fix
+        if: steps.gate.outputs.fix == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+          DISABLE_AUTOUPDATER: "1"
+          MODEL: ${{ steps.gate.outputs.model }}
+          BUDGET: ${{ steps.gate.outputs.budget }}
+          PROMPT: ${{ steps.gate.outputs.prompt }}
+        run: |
+          set +e
+          claude -p \
+            --model "$MODEL" \
+            --max-budget-usd "$BUDGET" \
+            --max-turns 40 \
+            --output-format json \
+            --permission-mode dontAsk \
+            --allowedTools Read Edit Write Glob Grep "Bash(git diff *)" "Bash(git status *)" \
+            < "$PROMPT" > "$RUNNER_TEMP/dev-fix.json"
+          jq -r '.result // empty' "$RUNNER_TEMP/dev-fix.json" > "$RUNNER_TEMP/dev-fix-says.md" 2>/dev/null
+          changed=$(git status --porcelain -- . ':(exclude,glob)**/.coverage' ':(exclude,glob)**/.coverage.*')
+          if [ -z "$changed" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          elif printf '%s\n' "$changed" | grep -q ' \.github/workflows/'; then
+            git checkout -- . && git clean -fdq
+            echo "The fix touched a workflow file, which it may not: nothing pushed." >> "$RUNNER_TEMP/dev-fix-says.md"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install uv for facts.json
+        if: steps.fix.outputs.changed == 'true' && hashFiles('facts.yaml') != ''
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Regenerate facts.json
+        if: steps.fix.outputs.changed == 'true' && hashFiles('facts.yaml') != ''
+        run: uvx --from miniapppolis-common-utils facts generate
+
+      - name: Check dev has not moved
+        id: current
+        if: steps.fix.outputs.changed == 'true'
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if python3 "${FLEET_DIR}/scripts/fix.py" still-current "$HEAD_SHA"; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open the fix pull request
+        if: steps.current.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          BRANCH: ${{ steps.gate.outputs.branch }}
+          PROMOTE: ${{ steps.gate.outputs.promote }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          bot="${APP_SLUG}[bot]"
+          bot_id=$(gh api "/users/${bot}" --jq .id)
+          git config user.name "$bot"
+          git config user.email "${bot_id}+${bot}@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -A -- . ':(exclude,glob)**/.coverage' ':(exclude,glob)**/.coverage.*'
+          git commit -q -m "fix: the failed dev run on ${HEAD_SHA:0:7}"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
+          {
+            echo "The dev run on ${HEAD_SHA:0:7} failed (${RUN_URL}); fixed by Claude Code in that run. Into \`dev\` it merges itself once every check passes. Close it to leave the failure to a person."
+            echo
+            echo "### What the fix says"
+            echo
+            cat "$RUNNER_TEMP/dev-fix-says.md"
+          } > "$RUNNER_TEMP/fix-body.md"
+          url=$(gh pr create -R "$GITHUB_REPOSITORY" --base dev --head "$BRANCH" \
+            --title "fix: the failed dev run on ${HEAD_SHA:0:7}" \
+            --body-file "$RUNNER_TEMP/fix-body.md")
+          gh pr comment "$PROMOTE" -R "$GITHUB_REPOSITORY" --body "Fixing: ${RUN_URL}, ${url}"
+          echo "Opened $url"
+
+      - name: Say what was declined
+        if: steps.fix.conclusion == 'success' && steps.fix.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PROMOTE: ${{ steps.gate.outputs.promote }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          {
+            echo "The dev fixer looked at the failed run on ${HEAD_SHA:0:7} and changed nothing:"
+            echo
+            cat "$RUNNER_TEMP/dev-fix-says.md"
+          } > "$RUNNER_TEMP/declined.md"
+          gh pr comment "$PROMOTE" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/declined.md"
+
+      - name: Record the fix
+        if: always() && steps.fix.conclusion != 'skipped' && steps.gate.outputs.fix == 'true'
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          PR_NUMBER: ${{ steps.gate.outputs.promote }}
+          API_URL: ${{ inputs.api-url }}
+          API_KEY: ${{ secrets.api-key }}
+          EXECUTION_FILE: ${{ runner.temp }}/dev-fix.json
+          BUDGET: ${{ steps.gate.outputs.budget }}
+        run: python3 "${FLEET_DIR}/scripts/review.py" fix-record
