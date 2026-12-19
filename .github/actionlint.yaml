@@ -92,3 +92,8 @@ paths:
       # library's release run, it is the only way to this repository's
       # scripts at the commit of the workflow that is running.
       - 'specifying action "\$/\.github/actions/fleet-scripts" in invalid format because ref is missing'
+  .github/workflows/agent.yml:
+    ignore:
+      # The same `$/` form as review-command.yml, for the fleet-scripts
+      # action: the repair loop reruns the test stage's own script.
+      - 'specifying action "\$/\.github/actions/fleet-scripts" in invalid format because ref is missing'

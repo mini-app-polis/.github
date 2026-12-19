@@ -2479,10 +2479,13 @@ repository a target.
 - **CI's test stage gates the pull request.** In a uv repository the
   `python-checks` action runs on the agent's change, with the inputs the
   repository's own `ci.yml` passes to `python-test.yml`, and the prompt
-  lists those same commands. A failure gets one repair attempt under its
-  own budget (`repair-budget-usd`, default 0.50 USD); if the stage still
-  fails, the branch is pushed for a person to look at, no pull request is
-  opened, and the run reports failed.
+  lists those same commands. A failure gets repairs, each followed by the
+  stage again: up to three, while the run's whole cost stays under the
+  task's budget plus `repair-budget-usd` (default 0.50 USD), so one task's
+  cap is unchanged. If the stage still fails, the branch is pushed for a
+  person to look at, no pull request is opened, and the run reports failed
+  with what the agent last said it needs; task-manager-cog puts the task
+  back in progress.
 - **Unclear tasks go back to refining.** An agent that finds its task
   unclear or undetermined changes nothing and ends with `QUESTION:` lines.
   The run reports `needs_refining` with those questions and pushes nothing,
