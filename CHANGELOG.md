@@ -1,3 +1,10 @@
+# [4.1.0](https://github.com/mini-app-polis/.github/compare/v4.0.0...v4.1.0) (2026-12-20)
+
+
+### Features
+
+* **review:** settle earlier review threads the change has addressed ([b106e50](https://github.com/mini-app-polis/.github/commit/b106e507020764f28ce4ee7a2af82d2bef2300a9))
+
 # [4.0.0](https://github.com/mini-app-polis/.github/compare/v3.64.0...v4.0.0) (2026-12-19)
 
 
