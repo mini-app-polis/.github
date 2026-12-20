@@ -311,9 +311,19 @@ class Fakes(unittest.TestCase):
         self.spent = 0.0
         self.severity = "WARN"
         self.head_message = "feat: a change"
+        self.threads: list[dict] = []
+        self.thread_answers: list[dict] = []
+        self.threads_fail = False
 
     def fake_http(self, method, url, *, headers=None, body=None, timeout=60):
         self.calls.append((method, url, body))
+        if url.endswith("/graphql"):
+            if "resolveReviewThread" in body["query"]:
+                self.resolved_with = (headers or {}).get("Authorization")
+                return {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
+            if self.threads_fail:
+                raise review.Failure("GraphQL: forbidden")
+            return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": self.threads}}}}}
         if method == "POST" and url.endswith("/pulls/7/reviews"):
             return {"id": 55}
         if method == "GET" and f"/commits/{HEAD}" in url and "check-runs" not in url and not url.endswith("/status"):
@@ -337,7 +347,7 @@ class Fakes(unittest.TestCase):
         if urlparse(url).hostname == "api.anthropic.com":
             return {
                 "content": [{"type": "tool_use", "name": "post_review", "input": {
-                    "summary": "Fine.", "walkthrough": [],
+                    "summary": "Fine.", "walkthrough": [], "threads": self.thread_answers,
                     "findings": [{"path": "src/a.py", "line": 2, "severity": self.severity, "rule": "general", "message": "Hm."}]}}],
                 "usage": {"input_tokens": 100, "output_tokens": 50},
             }
@@ -460,6 +470,66 @@ class Run(Fakes):
         self.env["REVIEW_MODELS"] = ""
         self.assertEqual(self.go(), 0)
         self.assertIn("no model is set", self.posted("/v1/reviews/runs")[0]["reason"])
+
+
+def thread(tid: str, *, author: str = "github-actions", resolved: bool = False,
+           comment_id: int = 41) -> dict:
+    return {"id": tid, "isResolved": resolved, "isOutdated": True, "path": "uv.lock",
+            "comments": {"nodes": [{"databaseId": comment_id, "body": "**ERROR** · general\n\nPinned to a branch.",
+                                    "author": {"login": author}}]}}
+
+
+class Threads(Fakes):
+    """Earlier reviews' open threads: shown to the model, settled when addressed."""
+
+    go = Run.go
+
+    def prompt(self) -> str:
+        return [b for m, u, b in self.calls if "anthropic" in u][0]["messages"][0]["content"]
+
+    def mutations(self) -> list[object]:
+        return [b for m, u, b in self.calls if u.endswith("/graphql") and "resolveReviewThread" in b["query"]]
+
+    def test_an_addressed_thread_gets_a_reply_and_is_resolved(self) -> None:
+        self.threads = [thread("T1")]
+        self.thread_answers = [{"id": "T1", "addressed": True, "note": "The pin is gone."}]
+        self.env["REVIEW_RESOLVE_TOKEN"] = "app"
+        self.assertEqual(self.go(), 0)
+        self.assertIn("## T1 · `uv.lock` (outdated", self.prompt())
+        self.assertIn("Pinned to a branch.", self.prompt())
+        reply = self.posted("/pulls/7/comments/41/replies")[0]
+        self.assertEqual(reply["body"], f"Addressed at `{HEAD[:7]}`. The pin is gone.")
+        self.assertEqual([m["variables"] for m in self.mutations()], [{"id": "T1"}])
+        self.assertEqual(self.resolved_with, "Bearer app")
+
+    def test_a_thread_still_open_is_left_alone(self) -> None:
+        self.threads = [thread("T1")]
+        self.thread_answers = [{"id": "T1", "addressed": False, "note": "Still pinned."}]
+        self.env["REVIEW_RESOLVE_TOKEN"] = "app"
+        self.assertEqual(self.go(), 0)
+        self.assertFalse(self.posted("/replies") or self.mutations())
+
+    def test_without_the_app_token_the_reply_is_posted_and_the_thread_stays(self) -> None:
+        self.threads = [thread("T1")]
+        self.thread_answers = [{"id": "T1", "addressed": True, "note": "Fixed."}]
+        self.assertEqual(self.go(), 0)
+        self.assertTrue(self.posted("/pulls/7/comments/41/replies"))
+        self.assertFalse(self.mutations())
+
+    def test_only_the_reviews_own_unresolved_threads_are_considered(self) -> None:
+        self.threads = [thread("mine"), thread("person", author="kaianolevine"),
+                        thread("done", resolved=True)]
+        self.thread_answers = [{"id": t, "addressed": True, "note": "x"} for t in ("mine", "person", "done")]
+        self.env["REVIEW_RESOLVE_TOKEN"] = "app"
+        self.assertEqual(self.go(), 0)
+        self.assertNotIn("## person", self.prompt())
+        self.assertEqual([m["variables"]["id"] for m in self.mutations()], ["mine"])
+
+    def test_unreadable_threads_do_not_stop_the_review(self) -> None:
+        self.threads_fail = True
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(len(self.posted("/pulls/7/reviews")), 1)
+        self.assertNotIn("Open threads", self.prompt())
 
 
 class Command(Fakes):

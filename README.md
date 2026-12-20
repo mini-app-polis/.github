@@ -2609,9 +2609,15 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   or a run that changes nothing, is explained in a comment on the promote,
   and a change to a workflow file is dropped. A `dev` head that merged a
   review fix is reviewed but not fixed again, so a fix never chases its own
-  findings. The fix is recorded as a command run, and the owner still
-  resolves every thread. The caller passes `AGENT_APP_CLIENT_ID` and
-  `AGENT_APP_PRIVATE_KEY` (pipeline.yml does).
+  findings. The fix is recorded as a command run. The caller passes
+  `AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY` (pipeline.yml does).
+- **Later reviews settle earlier threads.** Each review reads its own threads
+  still open from earlier reviews and asks the model about each one with the
+  change. One it finds addressed, fixed or no longer applying, gets a reply
+  ("Addressed at `<commit>`") and is resolved with the agent App's token, since
+  the workflow's token may not resolve a thread. Without the App's secrets the
+  reply is posted and the thread stays open for the owner to resolve. A thread
+  still open is not posted again as a new finding.
 
 ### Inputs
 

@@ -16,7 +16,12 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       are outside the diff), which holds the promote through the main
       ruleset's conversation-resolution rule until it is resolved, applied or
       turned down; WARN and INFO go in the body and hold nothing.
-      A new push is reviewed only from the last commit reviewed. Before the
+      The review's own threads still open from earlier reviews go to the
+      model with the change: each one it finds addressed (fixed, or no
+      longer applying) gets a reply saying so and is resolved, with the
+      agent App's token (REVIEW_RESOLVE_TOKEN), since the workflow's token
+      may not resolve a thread; without that token the reply alone is
+      posted. A new push is reviewed only from the last commit reviewed. Before the
       call the month's spend is read from the API and the cost estimated; a
       review past a cap is skipped with a comment, and every run is recorded
       through the API.
@@ -188,6 +193,13 @@ class GitHub:
     def patch(self, path: str, body: Any) -> Any:
         return http("PATCH", f"{self.api}/repos/{self.repository}/{path}",
                     headers=self.headers, body=body)
+
+    def graphql(self, query: str, variables: dict[str, Any]) -> Any:
+        out = http("POST", f"{self.api}/graphql", headers=self.headers,
+                   body={"query": query, "variables": variables})
+        if (out or {}).get("errors"):
+            raise Failure(f"GraphQL: {out['errors']}")
+        return (out or {}).get("data") or {}
 
     def pages(self, path: str, limit: int = 30) -> list[Any]:
         out: list[Any] = []
@@ -394,6 +406,19 @@ REVIEW_TOOL = {
                     "properties": {"path": {"type": "string"}, "summary": {"type": "string"}},
                 },
             },
+            "threads": {
+                "type": "array",
+                "description": "One entry per open thread from an earlier review, by its id.",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "addressed", "note"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "addressed": {"type": "boolean", "description": "Fixed, or no longer applies, as the change shows."},
+                        "note": {"type": "string", "description": "One sentence: what addressed it, or what is still missing."},
+                    },
+                },
+            },
             "findings": {
                 "type": "array",
                 "items": {
@@ -425,7 +450,12 @@ is an edit of the lines it covers. The suggestion replaces lines start_line to
 line (or line alone) whole, so write every one of those lines as it should
 read, with the file's indentation, and nothing else: no diff markers, no line
 numbers, no fences. Leave the suggestion out only when the fix lies outside
-those lines or needs a decision. Call post_review once.
+those lines or needs a decision.
+
+When open threads from earlier reviews are listed, answer every one in
+threads, by its id: addressed when the diff or the files show it fixed or no
+longer applying, otherwise not, saying what is still missing. Do not post a
+finding again for a thread that is still open. Call post_review once.
 """
 
 
@@ -442,7 +472,8 @@ class Context:
 
 def build_context(*, kind: str, standards: str, file_map: list[str],
                   files: list[dict[str, Any]], read_file, body: str,
-                  max_chars: int) -> Context:
+                  max_chars: int,
+                  threads: list[dict[str, Any]] | None = None) -> Context:
     prefix = (
         INSTRUCTIONS
         + "\n# Coding standards\n\n" + (standards or "(none published)")
@@ -457,22 +488,28 @@ def build_context(*, kind: str, standards: str, file_map: list[str],
             + (task["Done when"] or "Not stated")
             + "\n\n## Constraints\n\n" + (task["Constraints"] or "None")
         )
+    if threads:
+        parts.append("# Open threads from earlier reviews\n\n" + "\n\n".join(
+            f"## {t['id']} · `{t['path']}`" + (" (outdated: its lines have changed)" if t["outdated"] else "")
+            + f"\n\n{t['body']}" for t in threads))
     parts.append("# Diff\n")
     for f in files:
         parts.append(f"## {f['filename']} ({f.get('status')})\n```diff\n{numbered_patch(f['patch']) if f.get('patch') else '(no text diff)'}\n```")
     used = sum(len(p) for p in parts)
     shown: list[str] = []
-    for f in files:
-        if f.get("status") == "removed":
-            continue
-        content = read_file(f["filename"])
+    # A thread's file is shown too, so whether it was addressed can be seen
+    # even when this push did not change it.
+    paths = [f["filename"] for f in files if f.get("status") != "removed"]
+    paths += [t["path"] for t in threads or [] if t["path"] not in paths]
+    for path in paths:
+        content = read_file(path)
         if content is None:
             continue
-        block = f"## {f['filename']}\n```\n{content}\n```"
+        block = f"## {path}\n```\n{content}\n```"
         if used + len(block) > max_chars:
             continue
         parts.append(block if shown else "# Changed files in full\n\n" + block)
-        shown.append(f["filename"])
+        shown.append(path)
         used += len(block)
     return Context(prefix=prefix, rest="\n\n".join(parts), paths=shown)
 
@@ -612,6 +649,73 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
     return "\n".join(out).strip() + "\n", comments
 
 
+#: The login the workflow's token posts as, in GraphQL and in REST.
+OWN_AUTHORS = ("github-actions", "github-actions[bot]")
+
+THREADS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path
+          comments(first: 1) { nodes { databaseId body author { login } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+RESOLVE_MUTATION = """
+mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }
+"""
+
+
+def open_threads(gh: GitHub, number: int) -> list[dict[str, Any]]:
+    """The review's own threads still open on the pull request; none when
+    they cannot be read, so the review goes on without them."""
+    owner, name = gh.repository.split("/", 1)
+    try:
+        data = gh.graphql(THREADS_QUERY, {"owner": owner, "name": name, "number": number})
+    except Failure as exc:
+        print(f"::warning::Open threads not read: {exc}")
+        return []
+    nodes = ((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads", {}).get("nodes") or []
+    out = []
+    for node in nodes:
+        first = ((node.get("comments") or {}).get("nodes") or [{}])[0]
+        if node.get("isResolved") or (first.get("author") or {}).get("login") not in OWN_AUTHORS:
+            continue
+        out.append({"id": node["id"], "comment_id": first.get("databaseId"), "path": node.get("path") or "",
+                    "outdated": bool(node.get("isOutdated")), "body": first.get("body") or ""})
+    return out
+
+
+def settle_threads(gh: GitHub, resolver: GitHub | None, number: int, head: str,
+                   threads: list[dict[str, Any]], answers: list[dict[str, Any]]) -> int:
+    """Reply to each open thread the review found addressed, and resolve it
+    when there is a token that may. Returns how many were resolved. Never
+    raises: a thread left open still holds the promote, as it should."""
+    known = {t["id"]: t for t in threads}
+    resolved = 0
+    for answer in answers:
+        thread = known.get(answer.get("id"))
+        if thread is None or not answer.get("addressed"):
+            continue
+        note = str(answer.get("note") or "").strip()
+        try:
+            if thread["comment_id"]:
+                gh.post(f"pulls/{number}/comments/{thread['comment_id']}/replies",
+                        {"body": f"Addressed at `{head[:7]}`. {note}".strip()})
+            if resolver is not None:
+                resolver.graphql(RESOLVE_MUTATION, {"id": thread["id"]})
+                resolved += 1
+        except Failure as exc:
+            print(f"::warning::Thread {thread['id']} not settled: {exc}")
+    return resolved
+
+
 def failing_checks(gh: GitHub, sha: str, own: str) -> list[str] | None:
     """Failed checks and statuses on the commit, by name; None when the
     run cannot read them."""
@@ -730,7 +834,9 @@ def run() -> int:
         except (UnicodeDecodeError, OSError):
             return None
 
+    threads = open_threads(gh, number)
     context = build_context(
+        threads=threads,
         kind=kind,
         standards=standards_text(env("CATALOG_URL", "https://api.kaianolevine.com/v1/standards/catalog")),
         file_map=file_map(workspace), files=files, read_file=read_file,
@@ -759,6 +865,12 @@ def run() -> int:
                              reviewed_from=reviewed_from)
     gh.post(f"pulls/{number}/reviews",
             {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
+    resolve_token = env("REVIEW_RESOLVE_TOKEN")
+    resolver = GitHub(env("GITHUB_API_URL", "https://api.github.com"), resolve_token,
+                      repository) if resolve_token else None
+    settled = settle_threads(gh, resolver, number, head, threads, review.get("threads") or [])
+    if threads:
+        print(f"{settled} of {len(threads)} open thread(s) resolved.")
     fix_gate(gh, api, name=name, number=number, head=head,
              errors=[c for c in comments if c["body"].startswith("**ERROR**")])
     findings = review.get("findings") or []

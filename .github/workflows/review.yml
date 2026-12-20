@@ -104,9 +104,24 @@ jobs:
       - id: fleet
         uses: $/.github/actions/fleet-scripts
 
+      # Resolving a review thread needs a token that may: the workflow's may
+      # not. The agent App's, when its secrets are set; without it the review
+      # still replies to the threads it finds addressed and leaves them open.
+      - name: Mint the agent App's token to resolve threads
+        id: resolve-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.agent-app-client-id }}
+          private-key: ${{ secrets.agent-app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
       - name: Review the pull request
         id: review
         env:
+          REVIEW_RESOLVE_TOKEN: ${{ steps.resolve-token.outputs.token }}
           FLEET_DIR: ${{ steps.fleet.outputs.dir }}
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
