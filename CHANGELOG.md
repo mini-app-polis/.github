@@ -1,3 +1,9 @@
+## [4.1.1](https://github.com/mini-app-polis/.github/compare/v4.1.0...v4.1.1) (2026-12-21)
+
+### Bug Fixes
+
+* **release:** move the release tooling to semantic-release 26 on Node 26 ([bbd7854](https://github.com/mini-app-polis/.github/commit/bbd785443cc3b616a40a3f12ecc51644bf746c4e))
+
 # [4.1.0](https://github.com/mini-app-polis/.github/compare/v4.0.0...v4.1.0) (2026-12-20)
 
 
