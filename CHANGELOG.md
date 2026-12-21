@@ -1,3 +1,9 @@
+## [4.1.2](https://github.com/mini-app-polis/.github/compare/v4.1.1...v4.1.2) (2026-12-21)
+
+### Bug Fixes
+
+* **release:** cut a patch release for ci commits, so workflow changes reach the major tag ([0328a61](https://github.com/mini-app-polis/.github/commit/0328a6147504901e6528afc6d5e22b7e32c81dcb))
+
 ## [4.1.1](https://github.com/mini-app-polis/.github/compare/v4.1.0...v4.1.1) (2026-12-21)
 
 ### Bug Fixes
