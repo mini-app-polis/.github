@@ -72,9 +72,16 @@ updates:
     # node-version input runs it under, so the move goes with that input.
     # Dependabot's attempt at one has also failed the whole run when GitHub
     # refused to create its pull request.
+    #
+    # The plugins' majors move with semantic-release's: they share its Node
+    # floor and core, and arrive as one major PR each that conflict on this
+    # lockfile and cannot land alone. They are taken together, on purpose,
+    # with semantic-release's.
     ignore:
       - dependency-name: "npm"
       - dependency-name: "semantic-release"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@semantic-release/*"
         update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "ci(deps)"

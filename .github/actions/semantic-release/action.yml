@@ -58,7 +58,7 @@ inputs:
   node-version:
     description: Node.js version to run semantic-release under.
     required: false
-    default: "22"
+    default: "26"
   git-author-name:
     description: Author and committer name for the release commit. Empty keeps semantic-release's default (semantic-release-bot).
     required: false
