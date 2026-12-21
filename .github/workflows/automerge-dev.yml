@@ -1,0 +1,30 @@
+# Merges a pull request into dev once every check on it has passed, as every
+# repository in the fleet does. This repository's caller of the shared
+# workflow beside it; the logic, and what it will not merge, is in that
+# workflow's header.
+name: automerge-dev
+
+on:
+  # zizmor flags workflow_run because it runs with secrets on another run's
+  # result. Nothing here checks out or runs that run's code: the shared
+  # workflow reads the pull request's state and checks and merges it.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    # Every workflow here that runs on pull_request.
+    workflows: [ci]
+    types: [completed]
+    # Only runs on other branches can be a pull request into dev (in
+    # practice Dependabot's). Pushes to main and dev, and the promotion pull
+    # request, whose head is dev, would only start a run that skips.
+    branches-ignore: [main, dev]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  automerge:
+    uses: ./.github/workflows/automerge.yml
+    # Merges as the promote GitHub App, whose credentials are org secrets.
+    secrets: inherit

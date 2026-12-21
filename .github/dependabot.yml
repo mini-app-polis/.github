@@ -12,9 +12,10 @@
 # unprefixed subject both trips VER-001 and cuts no release — the fix
 # would land on main and never reach the registry.
 #
-# Minor and patch updates are grouped into one pull request per
-# ecosystem per week. Majors arrive on their own, because a major is a
-# decision rather than a bump.
+# Each ecosystem's updates are grouped into one pull request per week,
+# majors included, so the week's bumps land together instead of queueing
+# behind each other on the same lockfile. The checks catch a major that
+# breaks the build. The release tooling is the exception, below.
 #
 # `target-branch` points every update at `dev`, as in the rest of the
 # fleet: a bump lands where the self-test exercises it, automerge merges it
@@ -43,7 +44,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
     commit-message:
       prefix: "ci(deps)"
 
@@ -101,7 +101,6 @@ updates:
     groups:
       deploy-tooling:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
     # A week before a new release is offered: what a deploy installs should
     # have been out long enough for a bad release to be pulled.
     cooldown:
