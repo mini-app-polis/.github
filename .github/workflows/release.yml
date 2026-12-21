@@ -62,7 +62,7 @@ on:
       node-version:
         description: Node.js version to run semantic-release under.
         type: string
-        default: "22"
+        default: "26"
       git-author-name:
         description: Author and committer name for the release commit. Empty keeps semantic-release-bot.
         type: string
@@ -199,7 +199,7 @@ jobs:
           github-token: ${{ steps.app.outputs.token || github.token }}
           # A run started by hand is always a dry run.
           dry-run: ${{ github.event_name == 'workflow_dispatch' || inputs.dry-run }}
-          node-version: ${{ inputs.node-version || '22' }}
+          node-version: ${{ inputs.node-version || '26' }}
           git-author-name: ${{ inputs.git-author-name }}
           git-author-email: ${{ inputs.git-author-email }}
           ref: ${{ inputs.ref }}
