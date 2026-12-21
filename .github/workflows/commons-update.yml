@@ -22,8 +22,11 @@
 #      PyPI"). So discovery first polls, as an ordinary client through the
 #      CDN, until both the simple index (uv) and the version's JSON
 #      (pip-audit) serve the version (15 minutes at most, then the run fails
-#      and says so), then waits SETTLE_SECONDS more for CDN edges the
-#      runner did not hit.
+#      and says so). No fixed wait after it by default (SETTLE_SECONDS): a
+#      consumer's audit leaves the fleet's own libraries out
+#      (security.yml, own-package-prefix), and the bump's re-lock retries
+#      with --refresh-package, so an edge that has not caught up is ridden
+#      out where it would bite rather than by sleeping on every release.
 #   3. discover — as dependency-fix.yml does: every repository the promote
 #      App is installed on, not archived, with a uv.lock on `dev`, kept only
 #      if that lock resolves the package from PyPI. The library's own repo
@@ -118,9 +121,10 @@ env:
   # The libraries this may roll out. A run naming anything else fails.
   PACKAGES: miniapppolis-common-utils miniapppolis-identity
   # After PyPI first serves a release, how long to wait before any consumer
-  # re-locks and opens a pull request. Raise it if PRs still fail their
-  # dependency audit with the new version "not found on PyPI".
-  SETTLE_SECONDS: "180"
+  # re-locks and opens a pull request. 0: nothing downstream needs it (see
+  # "wait" above). Raise it only if bump PRs start failing on a CDN edge
+  # that does not list the new version yet.
+  SETTLE_SECONDS: "0"
 
 jobs:
   discover:
