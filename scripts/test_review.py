@@ -222,11 +222,13 @@ class Compose(unittest.TestCase):
         self.assertEqual((comments[1]["start_line"], comments[1]["line"]), (12, 14))
         self.assertNotIn("Filtered.", body + json.dumps(comments))
 
-    def test_warn_goes_in_the_body_with_its_suggestion(self) -> None:
-        body, comments = self.compose()
-        self.assertEqual([c["body"].split(" ")[0] for c in comments], ["**ERROR**", "**ERROR**"])
-        self.assertIn("- `src/a.py:12` **WARN** · CODE-001: Name it.", body)
-        self.assertIn("  retries = 3", body)
+    def test_every_severity_posted_is_a_thread(self) -> None:
+        body, comments = self.compose(allowed={"ERROR", "WARN", "INFO"})
+        self.assertEqual([c["body"].split(" ")[0] for c in comments],
+                         ["**WARN**", "**ERROR**", "**ERROR**", "**INFO**"])
+        self.assertIn("```suggestion\nretries = 3\n```", comments[0]["body"])
+        self.assertNotIn("Name it.", body)
+        self.assertIn("each open thread holds the promote", body)
 
     def test_a_finding_outside_the_diff_is_a_file_thread_that_keeps_its_suggestion(self) -> None:
         self.review_input = {**self.review_input, "findings": [
@@ -240,19 +242,18 @@ class Compose(unittest.TestCase):
                     "\n\nSuggested lines 98-99:\n\n```\nx = 1\ny = 2\n```",
         }])
         self.assertNotIn("Not in the diff.", body)
-        self.assertIn("holds the promote until it is resolved", body)
+        self.assertIn("each open thread holds the promote", body)
 
-    def test_info_and_findings_on_unchanged_files_go_in_the_body(self) -> None:
+    def test_a_finding_on_an_unchanged_file_is_a_thread_on_a_changed_one(self) -> None:
         self.review_input = {**self.review_input, "findings": [
-            {"path": "src/a.py", "line": 12, "severity": "INFO", "rule": "general", "message": "A note."},
             {"path": "src/other.py", "line": 3, "severity": "WARN", "rule": "general", "message": "Elsewhere."},
         ]}
-        body, comments = self.compose(allowed={"ERROR", "WARN", "INFO"})
-        self.assertEqual(comments, [])
-        self.assertIn("### Notes", body)
-        self.assertIn("- `src/a.py:12` **INFO** · general: A note.", body)
-        self.assertIn("- `src/other.py:3` **WARN** · general: Elsewhere.", body)
-        self.assertNotIn("holds the promote", body)
+        _, comments = self.compose()
+        self.assertEqual(comments, [{
+            "path": "src/a.py", "subject_type": "file",
+            "body": "**WARN** · general · `src/other.py`, line 3, a file this pull request does not change"
+                    "\n\nElsewhere.",
+        }])
 
     def test_an_empty_suggestion_is_no_suggestion_block(self) -> None:
         self.review_input = {**self.review_input, "findings": [
@@ -261,10 +262,8 @@ class Compose(unittest.TestCase):
         _, comments = self.compose()
         self.assertNotIn("```suggestion", comments[0]["body"])
 
-    def test_a_warn_alone_makes_no_thread_and_holds_nothing(self) -> None:
-        self.review_input = {**self.review_input, "findings": [
-            {"path": "src/a.py", "line": 12, "severity": "WARN", "rule": "general", "message": "Name it."},
-        ]}
+    def test_no_findings_no_note_about_threads(self) -> None:
+        self.review_input = {**self.review_input, "findings": []}
         body, comments = self.compose()
         self.assertEqual(comments, [])
         self.assertNotIn("holds the promote", body)
@@ -375,8 +374,8 @@ class Run(Fakes):
         reviews = self.posted("/pulls/7/reviews")
         self.assertEqual(len(reviews), 1)
         self.assertEqual(reviews[0]["event"], "COMMENT")
-        self.assertEqual(reviews[0]["comments"], [])
-        self.assertIn("**WARN** · general: Hm.", reviews[0]["body"])
+        self.assertEqual(reviews[0]["comments"], [
+            {"path": "src/a.py", "line": 2, "side": "RIGHT", "body": "**WARN** · general\n\nHm."}])
         self.assertIn("- unit", reviews[0]["body"])
         self.assertNotIn("pipeline / review", reviews[0]["body"])
         model_call = [b for m, u, b in self.calls if "anthropic" in u][0]
@@ -403,7 +402,7 @@ class Run(Fakes):
              mock.patch.object(review, "file_map", lambda w: ["src/a.py"]), \
              redirect_stdout(out):
             self.assertEqual(review.main(["run"]), 0)
-        body = self.posted("/pulls/7/reviews")[0]["body"]
+        body = json.dumps(self.posted("/pulls/7/reviews")[0])
         self.assertIn("Hm.", body)
         self.assertIn("Is the retry meant to be unbounded?", body)
         self.assertNotIn("withdrawn", body)
@@ -446,13 +445,26 @@ class Run(Fakes):
         self.assertIn("## Finding 1: src/a.py:2", outputs["prompt_text"])
         self.assertIn("**ERROR** · general", outputs["prompt_text"])
 
-    def test_warn_findings_get_no_fix_run(self) -> None:
-        self.assertEqual(self.fix_outputs()["fix"], "false")
+    def test_a_warn_gets_a_fix_run_that_may_edit(self) -> None:
+        outputs = self.fix_outputs()
+        self.assertEqual((outputs["fix"], outputs["edit"]), ("true", "true"))
+        self.assertIn("FIXED: <number>", outputs["prompt_text"])
 
-    def test_a_head_that_is_a_review_fix_is_not_fixed_again(self) -> None:
+    def test_a_head_that_is_a_review_fix_is_accepted_or_left_open_never_fixed(self) -> None:
         self.severity = "ERROR"
         self.head_message = "Merge pull request #9 from mini-app-polis/review-fix/7-abcdef0"
-        self.assertEqual(self.fix_outputs()["fix"], "false")
+        outputs = self.fix_outputs()
+        self.assertEqual((outputs["fix"], outputs["edit"]), ("true", "false"))
+        self.assertNotIn("FIXED: <number>", outputs["prompt_text"])
+        self.assertIn("ACCEPTED: <number>", outputs["prompt_text"])
+
+    def test_a_finding_outside_the_diff_is_posted_on_its_own(self) -> None:
+        self.extra_findings = [{"path": "src/a.py", "line": 90, "severity": "INFO", "rule": "general",
+                                "asks": "change", "message": "Far."}]
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(len(self.posted("/pulls/7/reviews")[0]["comments"]), 1)
+        alone = self.posted("/pulls/7/comments")
+        self.assertEqual([(c["commit_id"], c["path"], c["subject_type"]) for c in alone], [(HEAD, "src/a.py", "file")])
 
     def test_no_fix_run_past_the_monthly_cap(self) -> None:
         self.severity = "ERROR"
@@ -460,6 +472,7 @@ class Run(Fakes):
         self.env["REVIEW_BUDGET_PER_COMMAND_USD"] = "5"
         outputs = self.fix_outputs()
         self.assertEqual(outputs["fix"], "false")
+        self.assertIn("left open for the owner", self.posted("/issues/7/comments")[0]["body"])
 
     def test_an_agent_pull_request_is_not_reviewed(self) -> None:
         self.pr = pr("dev", "agent/x", body="### Done when\n\nShip it.\n\n### Constraints\n\nSmall.")
@@ -670,6 +683,84 @@ class UserAgent(unittest.TestCase):
             review.http("GET", "https://api.example.test/v1/x")
             review.text_get("https://api.example.test/v1/y")
         self.assertEqual(seen, [review.USER_AGENT, review.USER_AGENT])
+
+
+class Outcomes(unittest.TestCase):
+    """What a fix run says of each finding, and what its thread gets."""
+
+    def test_the_closing_lines_are_read_with_or_without_markdown(self) -> None:
+        text = "I looked.\nFIXED: 1: renamed it\n- **ACCEPTED**: 2: the cap is meant\nNEEDS OWNER: #3: Which?\nFIXED: 9: no such"
+        self.assertEqual(review.outcomes(text, 3), {
+            1: ("FIXED", "renamed it"), 2: ("ACCEPTED", "the cap is meant"), 3: ("NEEDS OWNER", "Which?")})
+
+    def test_two_outcomes_or_no_reason_is_no_outcome(self) -> None:
+        self.assertEqual(review.outcomes("FIXED: 1: a\nACCEPTED: 1: b\nACCEPTED: 2:\n", 2), {})
+
+    def test_a_comment_is_matched_to_the_thread_it_opened(self) -> None:
+        body = "**WARN** · general\n\nHm."
+        threads = [{"id": "T0", "comment_id": 1, "path": "b.py", "body": body},
+                   {"id": "T1", "comment_id": 2, "path": "a.py", "body": body.replace("\n", "\r\n")}]
+        posted = review.match_threads([{"path": "a.py", "line": 2, "body": body}, {"path": "c.py", "body": body}], threads)
+        self.assertEqual([(p["severity"], p["thread_id"], p["comment_id"]) for p in posted],
+                         [("WARN", "T1", 2), ("WARN", None, None)])
+
+    def settle(self, result: str | None, *, severity: str = "WARN", token: str = "app", **env: str):
+        """(the reply, the threads resolved) for one finding."""
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            findings = Path(tmp) / "findings.json"
+            findings.write_text(json.dumps([{"path": "a.py", "line": 2, "body": "x", "severity": severity,
+                                             "thread_id": "T1", "comment_id": 5}]))
+            answer = Path(tmp) / "result.md"
+            if result is not None:
+                answer.write_text(result)
+
+            def http(method, url, *, headers=None, body=None, timeout=60):
+                calls.append((url, body, (headers or {}).get("Authorization")))
+                return {"data": {}}
+
+            with mock.patch.dict(os.environ, {
+                "GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "t", "PR_NUMBER": "7", "FINDINGS": str(findings),
+                "RESULT": str(answer), "REVIEW_RESOLVE_TOKEN": token, **env}, clear=True), \
+                    mock.patch.object(review, "http", http), redirect_stdout(io.StringIO()):
+                self.assertEqual(review.main(["fix-settle"]), 0)
+        replies = [b["body"] for u, b, _ in calls if u.endswith("/pulls/7/comments/5/replies")]
+        resolved = [(b["variables"]["id"], auth) for u, b, auth in calls if u.endswith("/graphql")]
+        self.assertEqual(len(replies), 1)
+        return replies[0], resolved
+
+    def test_fixed_names_the_pull_request_and_leaves_the_thread_to_the_next_review(self) -> None:
+        reply, resolved = self.settle("FIXED: 1: renamed it", FIX_URL="https://pr/9")
+        self.assertIn("**FIXED** in https://pr/9: renamed it", reply)
+        self.assertEqual(resolved, [])
+
+    def test_a_fix_that_was_not_pushed_stays_open_and_says_why(self) -> None:
+        reply, resolved = self.settle("FIXED: 1: edited it", DROPPED="it touched a workflow file, which it may not")
+        self.assertIn("not pushed (it touched a workflow file", reply)
+        self.assertEqual(resolved, [])
+
+    def test_an_accepted_warn_or_info_gets_its_reason_and_is_resolved_with_the_apps_token(self) -> None:
+        for severity in ("WARN", "INFO"):
+            reply, resolved = self.settle("ACCEPTED: 1: the cap is meant", severity=severity)
+            self.assertEqual(reply, "**ACCEPTED**: the cap is meant")
+            self.assertEqual([t for t, _ in resolved], ["T1"])
+            self.assertIn("app", resolved[0][1])
+
+    def test_an_error_marked_accepted_stays_open(self) -> None:
+        reply, resolved = self.settle("ACCEPTED: 1: harmless", severity="ERROR")
+        self.assertIn("**NEEDS OWNER**", reply)
+        self.assertIn("harmless", reply)
+        self.assertEqual(resolved, [])
+
+    def test_needs_owner_asks_and_stays_open(self) -> None:
+        reply, resolved = self.settle("NEEDS OWNER: 1: Which zone?")
+        self.assertEqual((reply, resolved), ("**NEEDS OWNER**: Which zone?", []))
+
+    def test_no_outcome_or_no_result_stays_open(self) -> None:
+        for result in ("I ran out of turns.", None):
+            reply, resolved = self.settle(result)
+            self.assertIn("without an outcome", reply)
+            self.assertEqual(resolved, [])
 
 
 class Finished(unittest.TestCase):

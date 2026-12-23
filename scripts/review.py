@@ -11,11 +11,11 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       Otherwise one request to the model API, with the
       standards' reviewer instructions and the repository's file map as a
       cached prefix and the diff with the changed files in full after it,
-      returns structured findings, posted as one GitHub review: each ERROR
-      a thread (on its lines with a suggestion, or on its file when the lines
-      are outside the diff), which holds the promote through the main
-      ruleset's conversation-resolution rule until it is resolved, applied or
-      turned down; WARN and INFO go in the body and hold nothing.
+      returns structured findings, posted as one GitHub review: each one
+      a thread (on its lines with a suggestion, on its file when the lines
+      are outside the diff, or on a changed file, naming the real place, when
+      the promote does not change its file), which holds the promote through
+      the main ruleset's conversation-resolution rule until it is resolved.
       The review's own threads still open from earlier reviews go to the
       model with the change: each one it finds addressed (fixed, or no
       longer applying) gets a reply saying so and is resolved, with the
@@ -38,13 +38,23 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       review-command.yml's last step: records the command run through the
       API, with the cost Claude Code reported in its execution file.
 
+  fix-settle
+      review.yml's step after a fix run: reads the one outcome the run gave
+      each finding and answers its thread. FIXED names the fix pull request
+      and leaves the thread to the next review, which resolves it when it
+      sees the fix. ACCEPTED, for WARN and INFO, posts the reason and
+      resolves the thread. NEEDS OWNER posts the question. That, an ERROR
+      the run would accept, and a finding with no outcome stay open and hold
+      the promote.
+
   fix-record
       review.yml's last step after a fix run: records it through the API as
       a command run, with the cost Claude Code reported. Whether a fix runs
-      is decided at the end of `run`: when the review posted ERROR threads,
-      under the command budget and the month's cap, and not on a dev head
-      that is itself a review fix, it writes fix=true with the model, budget,
-      branch and prompt to GITHUB_OUTPUT.
+      is decided at the end of `run`: when the review posted findings, under
+      the command budget and the month's cap, it writes fix=true with the
+      model, budget, branch and prompt to GITHUB_OUTPUT, and edit=false when
+      the dev head is itself a review fix, whose findings are accepted or
+      left open and never fixed again.
 
   estimate OWNER/REPO#N [...] --models JSON --prices JSON [--output-tokens N]
       The dry-run: for each pull request named, the kind, whether the free
@@ -603,30 +613,19 @@ def askers(findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[d
     return kept, [f for f in findings if f not in kept]
 
 
-#: The severities posted as review threads. With the main ruleset requiring
-#: conversation resolution, an open thread holds the promote until it is
-#: resolved: the suggestion applied, a fix pushed, or turned down (resolve
-#: it, with a reply saying why if it helps). WARN and INFO go in the review
-#: body, suggestion included, and hold nothing: a thread cannot be posted
-#: already resolved, and the workflow's token may not resolve one.
-THREADED = ("ERROR",)
-
-
 def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
             lines: dict[str, set[int]], failing: list[str] | None,
             reviewed_from: str | None) -> tuple[str, list[dict[str, Any]]]:
     """The review body and its comments.
 
-    An ERROR finding becomes a thread: a line comment, with GitHub's
-    suggestion block, when its lines are in the diff; otherwise a comment on
-    the file, carrying the suggested lines as text, so no suggestion is
-    dropped. One on a file the pull request does not change has nowhere to
-    sit and goes in the body. WARN and INFO findings go in the body, with
-    their suggested lines. An empty suggestion is no suggestion: as a
-    suggestion block it would delete the lines.
+    Every finding becomes a thread: a line comment, with GitHub's suggestion
+    block, when its lines are in the diff; otherwise a comment on the file,
+    carrying the suggested lines as text, so no suggestion is dropped. One on
+    a file the pull request does not change sits on the first file it does
+    change, and names the real place. An empty suggestion is no suggestion:
+    as a suggestion block it would delete the lines.
     """
     comments: list[dict[str, Any]] = []
-    notes: list[str] = []
     for f in review.get("findings") or []:
         severity = f.get("severity")
         if severity not in allowed:
@@ -634,14 +633,8 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
         path, line = f.get("path"), f.get("line")
         start = f.get("start_line")
         label = f"**{severity}** · {f.get('rule') or 'general'}"
-        where = f"`{path}:{line}`"
         suggestion = f.get("suggestion") or None
-        if severity not in THREADED or path not in lines:
-            notes.append(f"- {where} {label}: {f.get('message', '')}")
-            if suggestion is not None:
-                notes.append("\n  ```\n" + "\n".join(f"  {x}" for x in suggestion.split("\n")) + "\n  ```")
-            continue
-        valid = lines[path]
+        valid = lines.get(path, set())
         if isinstance(line, int) and line in valid and (start is None or (start in valid and start < line)):
             text = f"{label}\n\n{f.get('message', '')}"
             if suggestion is not None:
@@ -652,10 +645,13 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
             comments.append(comment)
             continue
         span = f"lines {start}-{line}" if start is not None else f"line {line}"
-        text = f"{label} · {span}, outside the diff\n\n{f.get('message', '')}"
+        where = (f"{span}, outside the diff" if path in lines
+                 else f"`{path}`, {span}, a file this pull request does not change")
+        text = f"{label} · {where}\n\n{f.get('message', '')}"
         if suggestion is not None:
             text += f"\n\nSuggested {span}:\n\n```\n{suggestion}\n```"
-        comments.append({"path": path, "subject_type": "file", "body": text})
+        comments.append({"path": path if path in lines else next(iter(lines)),
+                         "subject_type": "file", "body": text})
 
     out = ["## Review", "", review.get("summary", "").strip()]
     if reviewed_from:
@@ -671,13 +667,23 @@ def compose(review: dict[str, Any], *, kind: str, allowed: set[str],
     if walk:
         out += ["", "### Walkthrough", "", "| File | Change |", "|---|---|"]
         out += [f"| `{w.get('path')}` | {str(w.get('summary', '')).replace('|', '/')} |" for w in walk]
-    if notes:
-        out += ["", "### Notes", "", *notes]
     if comments:
-        out += ["", ("_Each ERROR thread holds the promote until it is resolved: apply the "
-                     "suggestion, push a fix, or turn it down by resolving it (a reply saying "
-                     "why helps). The notes above hold nothing._")]
+        out += ["", ("_Each finding is a thread, and each open thread holds the promote. This run "
+                     "fixes, accepts or hands back each one; answer what it leaves open by applying "
+                     "the suggestion, pushing a fix, or resolving it (a reply saying why helps)._")]
     return "\n".join(out).strip() + "\n", comments
+
+
+def post_review(gh: GitHub, number: int, head: str, body: str,
+                comments: list[dict[str, Any]]) -> None:
+    """The review with its line comments, then each comment on a whole file:
+    GitHub takes `subject_type` on a comment of its own, not inside a review."""
+    gh.post(f"pulls/{number}/reviews",
+            {"commit_id": head, "body": body, "event": "COMMENT",
+             "comments": [c for c in comments if "subject_type" not in c]})
+    for c in comments:
+        if "subject_type" in c:
+            gh.post(f"pulls/{number}/comments", {"commit_id": head, **c})
 
 
 #: The login the workflow's token posts as, in GraphQL and in REST.
@@ -687,7 +693,7 @@ THREADS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) {
+      reviewThreads(last: 100) {
         nodes {
           id isResolved isOutdated path
           comments(first: 1) { nodes { databaseId body author { login } } }
@@ -900,8 +906,7 @@ def run() -> int:
     body, comments = compose(review, kind=kind, allowed=allowed, lines=lines,
                              failing=failing_checks(gh, head, env("OWN_CHECK", "review")),
                              reviewed_from=reviewed_from)
-    gh.post(f"pulls/{number}/reviews",
-            {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
+    post_review(gh, number, head, body, comments)
     set_output(reported="true")
     resolve_token = env("REVIEW_RESOLVE_TOKEN")
     resolver = GitHub(env("GITHUB_API_URL", "https://api.github.com"), resolve_token,
@@ -909,11 +914,12 @@ def run() -> int:
     settled = settle_threads(gh, resolver, number, head, threads, review.get("threads") or [])
     if threads:
         print(f"{settled} of {len(threads)} open thread(s) resolved.")
-    fix_gate(gh, api, name=name, number=number, head=head,
-             errors=[c for c in comments if c["body"].startswith("**ERROR**")])
     findings = review.get("findings") or []
     api.record({"repository": name, "pull_request": number, "kind": kind, "outcome": "reviewed",
                 "cost_usd": round(cost, 6), "findings": count(findings), "last_commit": head})
+    known = {t["id"] for t in threads}
+    fix_gate(gh, api, number=number, head=head, posted=match_threads(
+        comments, [t for t in open_threads(gh, number) if t["id"] not in known] if comments else []))
     print(f"Reviewed {kind} #{number} at {head[:7]} with {model}: {len(findings)} finding(s), ${cost:.4f}.")
     return 0
 
@@ -926,47 +932,100 @@ def run() -> int:
 FIX_BRANCH = "review-fix/"
 
 
-def fix_prompt(errors: list[dict[str, Any]], number: int) -> str:
-    """What the fix run is asked: each ERROR finding, where it is."""
+#: What a fix run may do with a finding.
+FIXED, ACCEPTED, NEEDS_OWNER = "FIXED", "ACCEPTED", "NEEDS OWNER"
+
+#: One outcome line: `ACCEPTED: 2: why`, with or without Markdown around it.
+_OUTCOME = re.compile(
+    r"^[\s*`_-]*(FIXED|ACCEPTED|NEEDS OWNER)[\s*`_]*:\s*(?:finding\s*)?#?(\d+)[\s*`_]*[:.–—-]?\s*(.*)$",
+    re.IGNORECASE,
+)
+
+
+def match_threads(comments: list[dict[str, Any]], threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each posted comment with the thread it opened. One whose thread was
+    not found keeps no ids: it can be fixed, and stays open."""
+    left = list(threads)
+    posted = []
+    for c in comments:
+        text = c["body"].replace("\r\n", "\n").strip()
+        thread = next((t for t in left if t["path"] == c["path"]
+                       and t["body"].replace("\r\n", "\n").strip() == text), None)
+        if thread is not None:
+            left.remove(thread)
+        posted.append({"path": c["path"], "line": c.get("line"), "body": c["body"],
+                       "severity": c["body"].split("**")[1],
+                       "thread_id": (thread or {}).get("id"), "comment_id": (thread or {}).get("comment_id")})
+    return posted
+
+
+def fix_prompt(posted: list[dict[str, Any]], number: int, *, edit: bool) -> str:
+    """What the fix run is asked: one outcome for each finding."""
     out = [
-        f"The pull request reviewer posted these ERROR findings on promote #{number}.",
-        "Fix each one in this checkout with the smallest change that does it,",
-        "within the repository's own conventions. Do not edit .github/workflows,",
-        "and do not skip, weaken or delete a check or a test. When a finding is",
-        "wrong, leave its code alone. End with one line per finding:",
-        "FIXED: <file:line> <what you changed>, or DECLINED: <file:line> <why>.",
+        f"The pull request reviewer posted these findings on promote #{number}.",
+        "Read the code each one is about and give each exactly one outcome.",
         "",
     ]
-    for i, c in enumerate(errors, 1):
+    if edit:
+        out += [
+            "- FIXED: the finding is right. Fix it in this checkout with the smallest",
+            "  change that does it, within the repository's own conventions. Do not edit",
+            "  .github/workflows, and do not skip, weaken or delete a check or a test.",
+        ]
+    else:
+        out += [
+            "This head is itself a fix of an earlier review, so change nothing: FIXED is",
+            "not an outcome here.",
+            "",
+        ]
+    out += [
+        "- ACCEPTED: the code is right as it is. The finding is wrong, or it is about",
+        "  something intended, or the change costs more than it is worth. Give the",
+        "  reason, resting on what the code or its documents show. Only for WARN and",
+        "  INFO: an ERROR is never accepted here.",
+        "- NEEDS OWNER: it turns on something only the owner can decide. Ask the one",
+        "  question whose answer settles it. When unsure between this and ACCEPTED,",
+        "  choose this.",
+        "",
+        "End with one line per finding, by its number, and nothing after them:",
+        *(["FIXED: <number>: <what you changed>"] if edit else []),
+        "ACCEPTED: <number>: <the reason>",
+        "NEEDS OWNER: <number>: <the question>",
+        "",
+    ]
+    for i, c in enumerate(posted, 1):
         where = f"{c['path']}:{c['line']}" if c.get("line") else c["path"]
         out += [f"## Finding {i}: {where}", "", c["body"], ""]
     return "\n".join(out)
 
 
-def fix_gate(gh: GitHub, api: Api, *, name: str, number: int, head: str,
-             errors: list[dict[str, Any]]) -> bool:
-    """Whether the review's ERROR findings get a fix run now, and on what.
+def fix_gate(gh: GitHub, api: Api, *, number: int, head: str,
+             posted: list[dict[str, Any]]) -> bool:
+    """Whether the review's findings get a fix run now, and on what.
 
     A fix runs at once after the review, on the review's own workflow: the
     agent's change goes to dev through a pull request of its own, which
     automerge takes once its checks pass. It is held to the command budget
-    and the month's cap, as a /reviewer command is, and a dev head that is
-    itself a review fix is not fixed again. Sets the step outputs the
-    workflow reads, and writes the prompt."""
+    and the month's cap, as a /reviewer command is. On a dev head that is
+    itself a review fix the run may accept or hand back a finding and change
+    nothing. Sets the step outputs the workflow reads, and writes the prompt
+    and the findings. With no run every finding stays open, and the promote
+    is told why."""
     def no(reason: str) -> bool:
-        if errors:
+        if posted:
             print(f"No fix run: {reason}.")
+            comment(gh, number, f"The findings are left open for the owner: {reason}.")
         set_output(fix="false")
         return False
 
-    if not errors:
-        return no("no ERROR findings")
+    if not posted:
+        return no("no findings")
     try:
         message = gh.get(f"commits/{head}").get("commit", {}).get("message", "")
-    except Failure:
-        message = ""
-    if FIX_BRANCH in message:
-        return no("the head is a review fix")
+    except Failure as exc:
+        # Unknown, so it may be a review fix: one that is must not be fixed again.
+        print(f"::warning::The head's message was not read: {exc}")
+        message = FIX_BRANCH
     per_fix = env_float("REVIEW_BUDGET_PER_COMMAND_USD")
     monthly = env_float("REVIEW_BUDGET_MONTHLY_USD")
     model = json.loads(env("REVIEW_MODELS", "{}") or "{}").get("command")
@@ -978,11 +1037,79 @@ def fix_gate(gh: GitHub, api: Api, *, name: str, number: int, head: str,
         return no(f"the month's spend could not be read: {exc}")
     if spent + per_fix > monthly:
         return no(f"this month's review spend ${spent:.2f} is at the monthly cap ${monthly:.2f}")
-    prompt = Path(env("RUNNER_TEMP", ".")) / "review-fix.md"
-    prompt.write_text(fix_prompt(errors, number), encoding="utf-8")
-    set_output(fix="true", model=model, budget=f"{per_fix:.2f}",
-               branch=f"{FIX_BRANCH}{number}-{head[:7]}", prompt=str(prompt))
+    edit = FIX_BRANCH not in message
+    folder = Path(env("RUNNER_TEMP", "."))
+    prompt = folder / "review-fix-prompt.md"
+    prompt.write_text(fix_prompt(posted, number, edit=edit), encoding="utf-8")
+    findings = folder / "review-findings.json"
+    findings.write_text(json.dumps(posted), encoding="utf-8")
+    set_output(fix="true", edit=str(edit).lower(), model=model, budget=f"{per_fix:.2f}",
+               branch=f"{FIX_BRANCH}{number}-{head[:7]}", prompt=str(prompt), findings=str(findings))
     return True
+
+
+def outcomes(text: str, total: int) -> dict[int, tuple[str, str]]:
+    """{finding number: (outcome, its text)}, from the run's closing lines. A
+    finding given two different outcomes, or an outcome without its reason or
+    question, has none."""
+    found: dict[int, tuple[str, str]] = {}
+    torn: set[int] = set()
+    for line in text.splitlines():
+        m = _OUTCOME.match(line)
+        if not m or not 1 <= int(m[2]) <= total:
+            continue
+        n, outcome, note = int(m[2]), m[1].upper(), m[3].strip()
+        if n in found and found[n][0] != outcome:
+            torn.add(n)
+        found[n] = (outcome, note)
+    return {n: o for n, o in found.items() if n not in torn and (o[1] or o[0] == FIXED)}
+
+
+def fix_settle() -> int:
+    """Answer each finding's thread with the outcome the fix run gave it.
+
+    Only an ACCEPTED WARN or INFO is resolved here. Never raises for one
+    thread: a thread left open still holds the promote, as it should."""
+    number = int(env("PR_NUMBER"))
+    repository = env("GITHUB_REPOSITORY")
+    base = env("GITHUB_API_URL", "https://api.github.com")
+    gh = GitHub(base, env("GITHUB_TOKEN"), repository)
+    token = env("REVIEW_RESOLVE_TOKEN")
+    resolver = GitHub(base, token, repository) if token else None
+    posted = json.loads(Path(env("FINDINGS")).read_text(encoding="utf-8"))
+    result = Path(env("RESULT"))
+    given = outcomes(result.read_text(encoding="utf-8") if result.is_file() else "", len(posted))
+    url = env("FIX_URL")
+    tally = {FIXED: 0, ACCEPTED: 0, NEEDS_OWNER: 0, "no outcome": 0}
+    for n, finding in enumerate(posted, 1):
+        outcome, note = given.get(n, ("no outcome", ""))
+        resolve = False
+        if outcome == FIXED and url:
+            reply = f"**FIXED** in {url}: {note} The next review resolves this once the fix is in `dev`."
+        elif outcome == ACCEPTED and finding["severity"] in ("WARN", "INFO"):
+            reply, resolve = f"**ACCEPTED**: {note}", True
+        elif outcome == ACCEPTED:
+            outcome = NEEDS_OWNER
+            reply = f"**NEEDS OWNER**: the run would accept this, and an ERROR is the owner's to accept. {note}"
+        elif outcome == NEEDS_OWNER:
+            reply = f"**NEEDS OWNER**: {note}"
+        elif outcome == FIXED:
+            outcome = "no outcome"
+            why = env("DROPPED") or "no pull request was opened"
+            reply = f"The fix run's change was not pushed ({why}), so this stays open for the owner."
+        else:
+            outcome = "no outcome"
+            reply = "The fix run left this without an outcome, so it stays open for the owner."
+        tally[outcome] += 1
+        try:
+            if finding["comment_id"]:
+                gh.post(f"pulls/{number}/comments/{finding['comment_id']}/replies", {"body": reply})
+                if resolve and resolver is not None and finding["thread_id"]:
+                    resolver.graphql(RESOLVE_MUTATION, {"id": finding["thread_id"]})
+        except Failure as exc:
+            print(f"::warning::Finding {n} not settled: {exc}")
+    print("; ".join(f"{count} {name}" for name, count in tally.items() if count) + ".")
+    return 0
 
 
 def fix_record() -> int:
@@ -1139,7 +1266,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run", help="review the pull request the environment names")
     sub.add_parser("command-gate", help="whether the owner's command may run")
     sub.add_parser("command-record", help="record a command run and its cost")
-    sub.add_parser("fix-record", help="record a fix run of the review's ERROR findings")
+    sub.add_parser("fix-settle", help="answer each finding's thread with its outcome")
+    sub.add_parser("fix-record", help="record a fix run of the review's findings")
     est = sub.add_parser("estimate", help="the dry-run: estimate reviews, call nothing paid")
     est.add_argument("pull_requests", nargs="+", metavar="OWNER/REPO#N")
     est.add_argument("--models", required=True, help='{"promote": model, "agent": model}')
@@ -1156,6 +1284,8 @@ def main(argv: list[str] | None = None) -> int:
             return command_gate()
         if args.command == "command-record":
             return command_record()
+        if args.command == "fix-settle":
+            return fix_settle()
         if args.command == "fix-record":
             return fix_record()
         return estimate(args)

@@ -70,8 +70,9 @@ part silently. The loop:
   model call.
 - **Fix.** A push to `dev` that fails its stages is fixed in the same run,
   as a pull request into `dev` ("The dev fixer").
-- **Review.** A promote is reviewed against the coding standards, and its
-  ERROR findings are fixed in the review run ("The pull request reviewer").
+- **Review.** A promote is reviewed against the coding standards, and each
+  finding is fixed, accepted with a reason or handed back in the review run
+  ("The pull request reviewer").
 
 Every fix goes to `dev` through a pull request and automerge's green-checks
 gate; nothing commits to `dev` or `main` directly.
@@ -209,8 +210,8 @@ deploys nothing. The promote pull request from `dev` into `main` runs only
 on that same commit, and that run's checks (and its `pipeline / tested`
 status) show in the pull request's checks beside it. The ruleset on `main`
 requires `required.yml` and the review's `finished` check, both of which the
-promote runs, so no required check is lost; `terraform-infra` keeps its stages on the promote pull request, for
-the plan.
+promote runs, so no required check is lost; `terraform-infra` keeps its
+stages on the promote pull request, for the plan.
 
 #### Testing a tree once
 
@@ -2575,12 +2576,12 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   in full follow, under a size cap. The model returns structured findings through one
   forced tool call, never an agent loop.
 - **One GitHub review.** A summary, the head commit's failing checks and a
-  file-by-file walkthrough, with every ERROR finding as a thread carrying
-  its rule: on its lines, with a suggestion block (GitHub's
-  commit-suggestion button) wherever the fix is an edit of those lines, or,
-  when the lines are outside the diff, on the file, with the suggested lines
-  as text. WARN and INFO findings, and any on a file the promote does not
-  change, are listed in the review body.
+  file-by-file walkthrough, with every finding as a thread carrying its
+  severity and rule: on its lines, with a suggestion block (GitHub's
+  commit-suggestion button) wherever the fix is an edit of those lines; on
+  the file, with the suggested lines as text, when the lines are outside the
+  diff; or on a file the promote does change, naming the real place, when it
+  is about one it does not.
 - **Every finding asks for something.** The `post_review` schema requires
   each finding to say what it asks: `change` (the message names the change)
   or `question` (one only the owner can answer), or `nothing`. The
@@ -2600,13 +2601,10 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   still run. Every run, reviewed or skipped, is
   recorded through `POST /v1/reviews/runs` with its cost and findings by
   severity.
-- **Severity decides what holds the promote.** infra's `main` ruleset
-  requires review conversations resolved before a merge. An ERROR thread
-  is left open, so it holds the promote until it is resolved: the
-  suggestion applied, a fix pushed, or turned down by resolving it (a reply
-  saying why helps). WARN and INFO go in the review body's notes, with any
-  suggested lines, and hold nothing. An empty suggestion is left out,
-  since as a suggestion block it would delete the lines.
+- **An open finding holds the promote.** infra's `main` ruleset requires
+  review conversations resolved before a merge, and every finding, whatever
+  its severity, is one. An empty suggestion is left out, since as a
+  suggestion block it would delete the lines.
 - **A promote waits for its review.** infra's ruleset also requires the
   check `pipeline / review / finished`, which reports once the review of the
   promote's current head is over, so a promote cannot merge before its
@@ -2619,18 +2617,26 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   passed. The name comes from the job names in `pipeline.yml` and
   `review.yml` and from the caller's job, `pipeline`: renaming one means
   changing infra's `modules/pipeline-ruleset` with it.
-- **ERROR findings are fixed at once.** When the review posts an ERROR
-  thread, the same job runs Claude Code on the promote's head with those
-  findings (the `command` model of `REVIEW_MODELS`, under
-  `REVIEW_BUDGET_PER_COMMAND_USD` and the month's cap). A change is pushed on
-  a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull
-  request into `dev`, which automerge takes once its checks pass; the
-  promote gets a `Fixing:` comment with its link. A finding the run declines,
-  or a run that changes nothing, is explained in a comment on the promote,
-  and a change to a workflow file is dropped. A `dev` head that merged a
-  review fix is reviewed but not fixed again, so a fix never chases its own
-  findings. The fix is recorded as a command run. The caller passes
-  `AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY` (pipeline.yml does).
+- **Every finding gets an outcome at once.** When the review posts findings,
+  the same job runs Claude Code on the promote's head with them (the
+  `command` model of `REVIEW_MODELS`, under `REVIEW_BUDGET_PER_COMMAND_USD`
+  and the month's cap), and each thread gets a reply with one of:
+
+  | Outcome | What happens | The thread |
+  |---|---|---|
+  | `FIXED` | The change is pushed on a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull request into `dev`, which automerge takes once its checks pass. The promote gets a `Fixing:` comment with its link. | Open until the next review sees the fix and resolves it. |
+  | `ACCEPTED` | WARN and INFO only: the code is right as it is, and the reason is posted. | Resolved. Reopen it to disagree. |
+  | `NEEDS OWNER` | It turns on something only the owner can decide, and the question is posted. | Open. |
+
+  What it leaves open is the owner's: apply the suggestion, push a fix, or
+  resolve the thread (a reply saying why helps). That includes an ERROR the
+  run did not fix, which it may never accept, and a finding with no outcome:
+  a cap was reached, the run failed, or its change touched a workflow file
+  and was dropped. A `dev` head that merged a review fix is reviewed, and its
+  findings are accepted or left open but never fixed again, so a fix never
+  chases its own findings. The run is recorded as a command run. The caller
+  passes `AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY` (pipeline.yml
+  does).
 - **Later reviews settle earlier threads.** Each review reads its own threads
   still open from earlier reviews and asks the model about each one with the
   change. One it finds addressed, fixed or no longer applying, gets a reply
