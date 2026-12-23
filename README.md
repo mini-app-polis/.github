@@ -2800,7 +2800,11 @@ review of the same repository reads along with the earlier results.
   `REVIEW_BUDGET_PER_CODEBASE_USD` and the check whatever is left. Claude
   Code stops at the first step past its budget, so a review can end slightly
   over. One starts only when the rest of
-  `REVIEW_BUDGET_CODEBASE_MONTHLY_USD` covers a whole review.
+  `REVIEW_BUDGET_CODEBASE_MONTHLY_USD` covers a whole review, and when the
+  API that is running takes the task it will file.
+- **Never paid for twice.** A re-run does not review. When a run recorded its
+  review and could not file the task, a new run with `file-only` files it
+  from the record, with no model call.
 - **Read-only.** The sessions run no command, fetch no address (pages are
   read through search) and write nowhere but their own notes. The
   repository's own settings, hooks and servers are ignored.
