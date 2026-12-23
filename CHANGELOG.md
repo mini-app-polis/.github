@@ -1,3 +1,9 @@
+# [4.7.0](https://github.com/mini-app-polis/.github/compare/v4.6.0...v4.7.0) (2026-12-23)
+
+### Features
+
+* **codebase-review:** review the whole ecosystem at the end of each cycle ([42b2a03](https://github.com/mini-app-polis/.github/commit/42b2a03e3e4bc159594db3b362ef8303dbeabdae))
+
 # [4.6.0](https://github.com/mini-app-polis/.github/compare/v4.5.1...v4.6.0) (2026-12-23)
 
 ### Bug Fixes
