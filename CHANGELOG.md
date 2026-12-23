@@ -1,3 +1,9 @@
+# [4.5.0](https://github.com/mini-app-polis/.github/compare/v4.4.1...v4.5.0) (2026-12-23)
+
+### Features
+
+* **codebase-review:** review one repository against its goal, on request ([906d65b](https://github.com/mini-app-polis/.github/commit/906d65b827c2ae06ff0f8a0e6b8ec5ede123d0b4))
+
 ## [4.4.1](https://github.com/mini-app-polis/.github/compare/v4.4.0...v4.4.1) (2026-12-23)
 
 ### Bug Fixes
