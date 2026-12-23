@@ -66,6 +66,8 @@ class Fake:
         self.sessions: list[tuple[list[str], str, dict]] = []
         self.look_end: dict = {"subtype": "success", "total_cost_usd": 4.0}
         self.refuse: str | None = None
+        self.last: list[dict] = []
+        self.assessment = ""
         self.sources = ["manual", "codebase-review"]
 
     def http(self, method, url, *, headers=None, body=None, timeout=60):
@@ -78,7 +80,7 @@ class Fake:
             return {"components": {"schemas": {"TaskCreateRequest": {
                 "properties": {"source": {"enum": self.sources}}}}}}
         if url.endswith("/reviews/codebase"):
-            return {"data": []}
+            return {"data": self.last}
         if "/reviews/codebase/" in url:
             return {"data": self.reviews}
         return {"data": {"id": 12}}
@@ -94,6 +96,8 @@ class Fake:
                 if not first:
                     note = {"of": self.results[n - 1]["title"], **note}
                 (folder / f"{n:03}.json").write_text(json.dumps(note))
+        if first and self.assessment:
+            (folder / "assessment.json").write_text(json.dumps({"assessment": self.assessment}))
         end = self.look_end if first else {"subtype": "success", "total_cost_usd": 1.5}
         for event in (
             {"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 1_000_000}, "content": [
@@ -355,13 +359,78 @@ class CodebaseReview(unittest.TestCase):
         self.assertEqual(json.loads(output.read_text().partition("=")[2]), ["watcher"])
         self.assertEqual(self.go("choose", "old")[0], 1)
 
+    # ── the ecosystem ──
+
+    def test_the_ecosystem_comes_first_once_every_repository_had_its_turn(self) -> None:
+        catalog = {"services": [{"id": n, "status": "active", "goal": "g", "working_when": "w"} for n in "ab"]}
+        for last, done in (({"a": 1, "b": 2}, True), ({"a": 1}, False), ({}, False),
+                           ({"a": 1, "ecosystem": 3, "b": 4}, False), ({"ecosystem": 3, "b": 4, "a": 5}, True)):
+            self.assertEqual(cr.cycle_done(catalog, last), done, last)
+        self.assertFalse(cr.cycle_done({"services": []}, {}))
+
+    def test_the_month_that_ends_a_cycle_starts_with_the_ecosystem(self) -> None:
+        output = self.work / "output"
+        folder = self.work / "standards/codebase-reviews"
+        folder.mkdir(parents=True)
+        (folder / "watcher.md").write_text("## Review 4\n")
+        fake = Fake(self.work, [], [])
+        fake.last = [{"scope": "watcher", "review_id": 4}]
+        self.go("choose", fake=fake, environ={"REVIEW_CODEBASE_REPOSITORIES_MONTHLY": "7",
+                                              "GITHUB_OUTPUT": str(output)})
+        self.assertEqual(json.loads(output.read_text().partition("=")[2]), ["ecosystem", "watcher"])
+
+    def whole(self) -> None:
+        """Every repository in code/, each under its name."""
+        (self.work / "code").rename(self.work / "watcher")
+        (self.work / "code").mkdir()
+        (self.work / "watcher").rename(self.work / "code/watcher")
+        (self.work / "code/watcher/README.md").write_text("Read me.\n" * 40)
+        REAL_RUN(["git", "-C", str(self.work / "code/watcher"), "add", "-A"], check=True)
+
+    def test_an_ecosystem_dry_run_counts_what_it_starts_from(self) -> None:
+        self.whole()
+        code, out, fake = self.go("ecosystem")
+        self.assertEqual((code, fake.sessions), (0, []))
+        self.assertIn("The ecosystem: 3 files, starting from about 90 tokens", out)
+
+    def test_an_ecosystem_review_is_an_assessment_and_suggestions(self) -> None:
+        self.whole()
+        suggestion = result("suggestion", 70, lens="overlap")
+        fake = Fake(self.work, [suggestion, result("finding", 90)], [{"holds": True}, {"holds": True}])
+        fake.assessment = f"{SECRET} stands well."
+        fake.reviews = [{"id": 7, "recorded_at": "2026-12-01T00:00:00Z", "results": [result()]}]
+        code, _, _ = self.go("ecosystem", "--live", fake=fake)
+        self.assertEqual(code, 0)
+        look, check = fake.sessions[0][1], fake.sessions[1][1]
+        for lens in cr.ECOSYSTEM_LENSES:
+            self.assertIn(f"- {lens}: ", look)
+        self.assertIn("## watcher\n\nGoal: Work starts by itself.", look)
+        self.assertIn("a decision in\n  code/ecosystem-standards/docs/decisions/", check)
+        self.assertIn("# watcher", (self.work / "repository-reviews.md").read_text())
+        run = fake.posted("/runs")[0]
+        self.assertEqual((run["repository"], run["last_commit"]), ("ecosystem", None))
+        self.assertEqual([(r["kind"], r["lens"]) for r in run["results"]], [("suggestion", "overlap")])
+        draft = fake.posted("/tasks")[0]["draft"]
+        text = {s["label"]: s["text"] for s in draft["sections"]}
+        self.assertEqual(list(text), ["Assessment", "Suggestions", "Left out", "Covered"])
+        self.assertEqual(text["Assessment"], f"{SECRET} stands well.")
+        self.assertIn("2 found, 1 listed", text["Left out"])
+        self.assertIn("Go through the ecosystem's codebase review", draft["title"])
+        self.assertIn("an ADR, a changed goal", draft["done_when"])
+
+    def test_the_second_looks_assessment_replaces_the_first(self) -> None:
+        found = {"assessment.json": {"assessment": "first"}, "001.json": result()}
+        self.assertEqual(cr.assessment_of(found, {"assessment.json": {"assessment": "corrected"}}), "corrected")
+        self.assertEqual(list(found), ["001.json"])
+        self.assertEqual(cr.assessment_of({}, {}), "")
+
     # ── what is kept ──
 
     @staticmethod
     def keep(results: dict, verdicts: dict, *limits: int) -> cr.Kept:
         """keep(), each verdict naming its own result unless it says otherwise."""
         named = {n: {"of": results[n]["title"], **v} for n, v in verdicts.items()}
-        return cr.keep(results, named, *limits)
+        return cr.keep(results, named, dict(zip(cr.KINDS, limits, strict=True)), cr.LENSES)
 
     def test_the_most_important_are_kept_not_the_first(self) -> None:
         results = {f"{n}.json": result(importance=99 - n) for n in range(5)}

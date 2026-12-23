@@ -2800,6 +2800,14 @@ nothing written. A live run of `scripts/codebase_review.py`:
 Both sessions can look things up in `infra` and `common-python-utils`, so
 something handled there is not reported as missing.
 
+Once every active repository has been reviewed since the last time, the month
+starts with the ecosystem as a whole, under the same caps. That review works
+from the goals, the READMEs, ADRs, contracts, workflows and infrastructure,
+and each repository's latest review, and opens other code where those point
+to something. Its task is a short assessment and a few suggestions, each with
+its evidence, trade-off, rough size and what happens if nothing is done. By
+hand it is the repository named `ecosystem`.
+
 A session goes through the task with the owner. What became of each number
 is written in ecosystem-standards' `codebase-reviews/`, which the next
 review of the same repository reads along with the earlier results.
