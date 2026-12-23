@@ -1,3 +1,15 @@
+# [4.6.0](https://github.com/mini-app-polis/.github/compare/v4.5.1...v4.6.0) (2026-12-23)
+
+### Bug Fixes
+
+* **codebase-review:** check verdicts against their result and look in infra and the shared library ([13b3422](https://github.com/mini-app-polis/.github/commit/13b34226aee10474682112c94b6e8ed94c51d3ee))
+* **review:** address the review's findings on [#104](https://github.com/mini-app-polis/.github/issues/104) ([e3eb5af](https://github.com/mini-app-polis/.github/commit/e3eb5aff8ee77e5daf208ff1a495baf117210257))
+* **review:** address the review's findings on [#104](https://github.com/mini-app-polis/.github/issues/104) ([4197483](https://github.com/mini-app-polis/.github/commit/4197483d863be33260b8425953a9e50b65bbec53))
+
+### Features
+
+* **codebase-review:** review the repositories longest unreviewed, monthly ([74396a8](https://github.com/mini-app-polis/.github/commit/74396a8fe4a7fa99b64017e8da5140caa65d5df4))
+
 ## [4.5.1](https://github.com/mini-app-polis/.github/compare/v4.5.0...v4.5.1) (2026-12-23)
 
 ### Bug Fixes
