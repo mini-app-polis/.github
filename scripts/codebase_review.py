@@ -43,8 +43,10 @@ printed.
 It works in --work, which holds the repository in code/ and
 ecosystem-standards in standards/, with the catalog as JSON in
 ecosystem.json, and in shared/ the repositories this one is deployed by and
-built on, for the sessions to look things up in. Everything that sets what a review costs or keeps comes from
-the organization's variables, which Doppler syncs:
+built on, for the sessions to look things up in.
+
+Everything that sets what a review costs or keeps comes from the
+organization's variables, which Doppler syncs:
 
   REVIEW_MODELS                       {"codebase": model}
   REVIEW_MODEL_PRICES                 {model: {"input", "output",
