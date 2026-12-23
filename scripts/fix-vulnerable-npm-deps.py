@@ -26,6 +26,15 @@ Two passes, the second only for what the first leaves:
    not clear its advisory, is dropped, so package.json only ever gains
    entries that did something.
 
+Whatever is written must also install in the repository's own CI, which runs
+`npm ci` with the npm its Node ships, not the npm 11 used here. The two do
+not always apply an override alike: npm 10 has left a nested copy of a
+package out of a `name@<range>` override that npm 11 applied to it, and then
+refuses the lock as out of sync. So each edit is tried with CI's npm
+(`npm ci --dry-run`). An override it refuses is retried under the bare
+package name, when every locked copy is one being fixed, and dropped if that
+is refused too. A lock CI's npm would still refuse is never written.
+
 npm 11 or later is required: an older npm drops the `libc` fields of
 platform-specific packages from any lock it rewrites, which would churn every
 optional native binary in a pull request meant to move one package. The
@@ -75,6 +84,8 @@ LOCK = "package-lock.json"
 MANIFEST = "package.json"
 DIRECT_SECTIONS = pnpm.DIRECT_SECTIONS
 NPM_MIN_MAJOR = 11
+# The npm the pipeline's `npm ci` runs: the one its default Node ships.
+CI_NPM = "npm@10"
 # Lock only: no install, no lifecycle scripts, and none of npm's own
 # audit or funding chatter in the log.
 LOCK_ONLY = ["--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]
@@ -96,6 +107,21 @@ def require_npm(repo: Path) -> None:
             f"npm {version} would strip the lock's libc fields; "
             f"npm {NPM_MIN_MAJOR} or later is required."
         )
+
+
+def ci_refusal(repo: Path) -> str:
+    """Why CI's `npm ci` would refuse this lock, or "" when it would install."""
+    proc = run(
+        ["npx", "--yes", CI_NPM, "ci", "--dry-run", *LOCK_ONLY[1:]], repo, check=False
+    )
+    if proc.returncode == 0:
+        return ""
+    lines = [
+        line.removeprefix("npm error").strip()
+        for line in proc.stderr.splitlines()
+        if re.match(r"npm error (Missing|Invalid):", line)
+    ]
+    return "; ".join(lines[:3]) or proc.stderr.strip()[-300:] or "no output"
 
 
 # --- the manifest and lock --------------------------------------------------
@@ -151,6 +177,18 @@ class Edit:
             manifest[self.section][self.key] = self.value
         else:
             manifest.setdefault("overrides", {})[self.key] = self.value
+
+    def bare(self, locked: dict[str, list[str]]) -> Edit | None:
+        """This override under the bare package name, or None.
+
+        A bare name moves every copy, so only when each locked copy is one
+        this edit is fixing: a copy on another release line stays where it is.
+        """
+        if self.section or self.key == self.name:
+            return None
+        if set(locked.get(self.name, [])) != {v for _, v in self.pairs}:
+            return None
+        return Edit(self.name, self.pairs, self.fixed, None, self.name, self.value)
 
     def describe(self, original: dict) -> str:
         if self.section:
@@ -246,15 +284,26 @@ def raise_pass(
     edits, more = plan(repo, original, flagged)
     skipped += more
 
-    # Each edit is kept only if the lock still resolves with it.
+    # Each edit is kept only if the lock still resolves with it and CI's npm
+    # would install the result.
+    locked = locked_versions(repo)
     kept: list[Edit] = []
     for edit in edits:
-        write_manifest(repo, manifest_text, kept + [edit])
-        if relock(repo).returncode == 0:
-            kept.append(edit)
-        else:
-            skipped.append(f"{edit.name}: {edit.describe(original)} does not resolve")
-        restore(repo, manifest_text, lock_text)
+        for attempt in filter(None, (edit, edit.bare(locked))):
+            write_manifest(repo, manifest_text, kept + [attempt])
+            if relock(repo).returncode != 0:
+                problem = "does not resolve"
+            elif refusal := ci_refusal(repo):
+                problem = f"resolves, but CI's `npm ci` refuses the lock: {refusal}"
+            else:
+                problem = ""
+            restore(repo, manifest_text, lock_text)
+            if not problem:
+                kept.append(attempt)
+                break
+            skipped.append(f"{edit.name}: {attempt.describe(original)} {problem}")
+            if problem == "does not resolve":
+                break
     if not kept:
         return [], flagged
     write_manifest(repo, manifest_text, kept)
@@ -305,9 +354,19 @@ def main() -> None:
             repo, original, manifest_text, updated_lock, after_update, skipped
         )
 
-    changed = (repo / MANIFEST).read_text() != manifest_text or (
-        repo / LOCK
-    ).read_text() != lock_text
+    def is_changed() -> bool:
+        return (repo / MANIFEST).read_text() != manifest_text or (
+            repo / LOCK
+        ).read_text() != lock_text
+
+    # A pull request CI cannot install is worth less than the red job that
+    # says why there is none.
+    if is_changed() and (refusal := ci_refusal(repo)):
+        restore(repo, manifest_text, lock_text)
+        relocked, edits, after = [], [], before
+        skipped.append(f"CI's `npm ci` refuses the re-locked result: {refusal}")
+
+    changed = is_changed()
     cleared_any = len(after) < len(before) or sum(map(len, after.values())) < sum(
         map(len, before.values())
     )

@@ -2844,6 +2844,13 @@ drops the `libc` fields of platform packages from any lock it rewrites,
 and the script refuses to run on it. The pull request carries
 `package.json` and `package-lock.json`.
 
+CI installs with npm 10, though, and the two do not always apply an override
+alike, so the script tries each edit with CI's npm (`npm ci --dry-run`)
+before keeping it. An override it refuses is retried under the bare package
+name (`"name": "^7.8.6"`) when no other release line of the package is
+locked. If that is refused too, or CI's npm refuses the finished lock, no
+pull request is opened for it: the report says why, and the job fails.
+
 ### Dispatched on a failed audit
 
 The schedule is the backstop. A build that fails the dependency audit
