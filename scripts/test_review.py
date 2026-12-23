@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -472,6 +473,23 @@ class Run(Fakes):
         self.assertIn("Review skipped", self.posted("/issues/7/comments")[0]["body"])
         self.assertEqual(self.posted("/v1/reviews/runs")[0]["outcome"], "skipped")
 
+    def reported(self, code: int = 0) -> bool:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            self.env.update(GITHUB_OUTPUT=str(out), RUNNER_TEMP=tmp)
+            self.assertEqual(self.go(), code)
+            return out.exists() and "reported=true" in out.read_text().splitlines()
+
+    def test_a_posted_review_and_a_skip_are_reported_to_the_finished_check(self) -> None:
+        self.assertTrue(self.reported())
+        self.files = [changed("uv.lock")]
+        self.assertTrue(self.reported())
+
+    def test_a_failed_model_call_fails_the_run_but_is_reported(self) -> None:
+        with mock.patch.object(review, "call_model", side_effect=review.Failure("529 overloaded")):
+            self.assertTrue(self.reported(code=1))
+        self.assertIn("the model call failed", self.posted("/issues/7/comments")[0]["body"])
+
     def test_a_zero_budget_skips_with_a_comment_and_a_record(self) -> None:
         self.env["REVIEW_BUDGET_PER_REVIEW_USD"] = "0"
         self.assertEqual(self.go(), 0)
@@ -652,6 +670,43 @@ class UserAgent(unittest.TestCase):
             review.http("GET", "https://api.example.test/v1/x")
             review.text_get("https://api.example.test/v1/y")
         self.assertEqual(seen, [review.USER_AGENT, review.USER_AGENT])
+
+
+class Finished(unittest.TestCase):
+    """review.yml's `finished` job: its comment step, run with a stand-in gh."""
+
+    WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "review.yml"
+
+    def say(self, current: str) -> str:
+        """What the step comments when `current` is the promote's head now."""
+        job = self.WORKFLOW.read_text().split("\n  finished:\n", 1)[1]
+        block = job.split("        run: |\n", 1)[1].split("\n\n", 1)[0]
+        script = "\n".join(line[10:] for line in block.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = Path(tmp) / "gh"
+            gh.write_text('#!/bin/sh\nif [ "$1" = api ]; then echo "$CURRENT"; '
+                          'else echo "$@" > "$SAID"; fi\n')
+            gh.chmod(0o755)
+            said = Path(tmp) / "said"
+            subprocess.run(["bash", "-e", "-c", script], check=True, capture_output=True, env={
+                "PATH": f"{tmp}:{os.environ['PATH']}", "CURRENT": current, "SAID": str(said),
+                "GITHUB_REPOSITORY": "o/r", "PR_NUMBER": "7", "HEAD_SHA": HEAD, "RUN_URL": "https://run"})
+            return said.read_text() if said.exists() else ""
+
+    def test_a_review_that_did_not_finish_is_said_on_the_promote(self) -> None:
+        said = self.say(HEAD)
+        self.assertIn("pr comment 7 -R o/r", said)
+        self.assertIn(f"The review of {HEAD[:7]} did not finish", said)
+        self.assertIn("https://run", said)
+
+    def test_a_replaced_head_says_nothing(self) -> None:
+        self.assertEqual(self.say("f" * 40), "")
+
+    def test_the_check_keeps_the_name_the_ruleset_requires(self) -> None:
+        text = self.WORKFLOW.read_text()
+        self.assertIn("\n  finished:\n    name: finished\n    needs: review\n    if: >-\n      always() &&", text)
+        pipeline = self.WORKFLOW.with_name("pipeline.yml").read_text()
+        self.assertIn("\n  review:\n    needs: stages\n", pipeline)
 
 
 if __name__ == "__main__":

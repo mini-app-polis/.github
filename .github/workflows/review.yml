@@ -7,9 +7,15 @@
 # It blocks through its findings, not its check. Each ERROR is a review
 # thread, and the main ruleset requires conversations resolved before a
 # merge, so an open finding holds the promote until it is resolved; WARN
-# and INFO go in the review body and hold nothing. The
-# job itself is not a required check and continues on error, so a failed
-# review leaves the pull request's checks as they were.
+# and INFO go in the review body and hold nothing.
+#
+# A promote waits for its review. infra's ruleset on main requires the
+# `finished` job's check, which reports once the review of that head is over
+# and passes whatever came of it: findings, a skip or a failure. So a promote
+# cannot merge before its findings are posted, and an outage never holds one.
+# The review job itself continues on error and is not the required check: a
+# failed run of it shows red and holds nothing. On any other pull request
+# `finished` is skipped, which GitHub counts as passed.
 #
 # **ERROR findings are fixed at once.** When the review posts an ERROR
 # thread, the same job runs Claude Code on the promote's head with those
@@ -83,6 +89,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
+    # For `finished`: how the review ended, and whether it said so itself.
+    # Both are empty when the job stopped before the review did.
+    outputs:
+      outcome: ${{ steps.review.outcome }}
+      reported: ${{ steps.review.outputs.reported }}
     # One review of a pull request at a time; a later push waits and is
     # reviewed from the commit the earlier run recorded.
     concurrency:
@@ -256,3 +267,39 @@ jobs:
           EXECUTION_FILE: ${{ runner.temp }}/review-fix.json
           BUDGET: ${{ steps.review.outputs.budget }}
         run: python3 "${FLEET_DIR}/scripts/review.py" fix-record
+
+  # The check infra's ruleset on main requires, by this name: "pipeline /
+  # review / finished". It waits for the review and always passes. A review
+  # that ended without a word (an error, a timeout) is said on the promote
+  # here, unless a later push has replaced the head: that one has its own.
+  finished:
+    name: finished
+    needs: review
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Say so when the review did not finish
+        if: needs.review.outputs.outcome != 'success' && needs.review.outputs.reported != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          current=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "The promote has moved on to ${current}, which is reviewed in its own run."
+            exit 0
+          fi
+          gh pr comment "$PR_NUMBER" -R "$GITHUB_REPOSITORY" \
+            --body "The review of ${HEAD_SHA:0:7} did not finish, so it posted no findings: [the run](${RUN_URL}). It does not hold this promote."
+
+      - name: The review is over
+        run: echo "The review of this head is over. Open threads, if any, hold the promote."

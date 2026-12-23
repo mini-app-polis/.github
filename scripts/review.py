@@ -819,6 +819,7 @@ def run() -> int:
 
     def skipped(reason: str) -> int:
         comment(gh, number, f"Review skipped: {reason}.")
+        set_output(reported="true")
         api.record({"repository": name, "pull_request": number, "kind": kind,
                     "outcome": "skipped", "reason": reason[:500]})
         print(f"Skipped: {reason}.")
@@ -901,6 +902,7 @@ def run() -> int:
                              reviewed_from=reviewed_from)
     gh.post(f"pulls/{number}/reviews",
             {"commit_id": head, "body": body, "event": "COMMENT", "comments": comments})
+    set_output(reported="true")
     resolve_token = env("REVIEW_RESOLVE_TOKEN")
     resolver = GitHub(env("GITHUB_API_URL", "https://api.github.com"), resolve_token,
                       repository) if resolve_token else None
