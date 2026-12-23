@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
-"""Review one repository's existing code against its goal.
+"""Review repositories' existing code against their goals.
 
-codebase-review.yml runs this by hand (ecosystem-standards ADR-0021):
+codebase-review.yml runs this monthly, and by hand (ecosystem-standards
+ADR-0021):
+
+  choose [REPOSITORY]
+      Names the repositories a run reviews, for the workflow to go through
+      one after another. The one given, or without one the month's: up to
+      REVIEW_CODEBASE_REPOSITORIES_MONTHLY active repositories, those never
+      reviewed first and then the one reviewed longest ago, passing over any
+      whose last review has no outcome recorded yet. It keeps no list of its
+      own: the order is the API's records and the outcomes are
+      ecosystem-standards' codebase-reviews/.
 
   run REPOSITORY [--live]
       Without --live, the dry-run: the repository's size, what a review of it
@@ -43,6 +53,7 @@ the organization's variables, which Doppler syncs:
   REVIEW_BUDGET_CODEBASE_MONTHLY_USD  the cap on the month's codebase reviews
   REVIEW_CODEBASE_MAX_FINDINGS        the most findings a task holds
   REVIEW_CODEBASE_MAX_IMPROVEMENTS    the most improvements a task holds
+  REVIEW_CODEBASE_REPOSITORIES_MONTHLY  how many repositories a month reviews
 
 Standard library only, so it runs on a bare runner.
 """
@@ -73,6 +84,7 @@ from review import (  # noqa: E402
     env,
     env_float,
     http,
+    set_output,
     usage_cost,
 )
 
@@ -373,6 +385,11 @@ class ReviewApi(Api):
     def reviews(self, scope: str) -> list[dict[str, Any]]:
         return http("GET", f"{self.base}/v1/reviews/codebase/{scope}?limit=20",
                     headers=self.headers)["data"]
+
+    def last_reviews(self) -> dict[str, int]:
+        """Each scope's latest review, the one longest ago first."""
+        data = http("GET", f"{self.base}/v1/reviews/codebase", headers=self.headers)["data"]
+        return {r["scope"]: int(r["review_id"]) for r in data}
 
     def record_review(self, run: dict[str, Any]) -> int:
         return int(http("POST", f"{self.base}/v1/reviews/runs",
@@ -683,6 +700,58 @@ def task_request(name: str, commit: str, review_id: int, results: list[dict[str,
 # ── run ───────────────────────────────────────────────────────────────────
 
 
+# ── the month's repositories ──────────────────────────────────────────────
+
+
+def worked_through(outcomes: Path, name: str, review_id: int) -> bool:
+    """Whether a session recorded what became of a review: its heading is in
+    the repository's file."""
+    path = outcomes / f"{name}.md"
+    return path.is_file() and bool(re.search(rf"^## Review {review_id}\b", path.read_text(), re.MULTILINE))
+
+
+def month_of(catalog: dict[str, Any], last: dict[str, int], outcomes: Path,
+             limit: int) -> tuple[list[str], list[str]]:
+    """The repositories to review this month, and those passed over.
+
+    ``last`` is each scope's latest review, the longest ago first. Only
+    repositories ahead of the last one chosen are named as passed over."""
+    active = [s["id"] for s in catalog.get("services") or []
+              if s.get("status") == "active" and s.get("goal") and s.get("working_when")]
+    order = [n for n in active if n not in last] + [n for n in last if n in active]
+    chosen: list[str] = []
+    passed: list[str] = []
+    for name in order:
+        if len(chosen) >= limit:
+            break
+        if name in last and not worked_through(outcomes, name, last[name]):
+            passed.append(name)
+        else:
+            chosen.append(name)
+    return chosen, passed
+
+
+def choose(args: argparse.Namespace) -> int:
+    """Print the run's repositories, and give them to the workflow."""
+    work = Path(args.work).resolve()
+    catalog = json.loads((work / "ecosystem.json").read_text())
+    if args.repository:
+        service_of(catalog, args.repository)
+        chosen = [args.repository]
+    else:
+        if not env("API_KEY"):
+            raise Failure("no reviewer API key (REVIEWER_API_KEY)")
+        api = ReviewApi(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+        limit = int(env_float("REVIEW_CODEBASE_REPOSITORIES_MONTHLY"))
+        chosen, passed = month_of(catalog, quietly("Reading the last reviews", api.last_reviews),
+                                  work / "standards" / "codebase-reviews", limit)
+        print(f"This month, up to {limit}: {', '.join(chosen) or 'none'}.\n")
+        if passed:
+            print(f"Passed over, since their last review has no outcome recorded yet: {', '.join(passed)}.\n")
+    set_output(repositories=json.dumps(chosen))
+    return 0
+
+
 def file_newest(args: argparse.Namespace) -> int:
     """File the newest recorded review's task."""
     if not env("API_KEY"):
@@ -786,11 +855,14 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("repository")
     one.add_argument("--work", required=True)
     one.add_argument("--live", action="store_true")
+    pick = sub.add_parser("choose", help="name the repositories a run reviews")
+    pick.add_argument("repository", nargs="?", default="")
+    pick.add_argument("--work", required=True)
     again = sub.add_parser("file", help="file the newest recorded review's task")
     again.add_argument("repository")
     args = parser.parse_args(argv)
     try:
-        return run(args) if args.command == "run" else file_newest(args)
+        return {"run": run, "choose": choose, "file": file_newest}[args.command](args)
     except Failure as exc:
         print(f"::error::{exc}")
     except Exception as exc:  # noqa: BLE001 - its text could hold a result

@@ -77,6 +77,8 @@ class Fake:
         if url.endswith("/openapi.json"):
             return {"components": {"schemas": {"TaskCreateRequest": {
                 "properties": {"source": {"enum": self.sources}}}}}}
+        if url.endswith("/reviews/codebase"):
+            return {"data": []}
         if "/reviews/codebase/" in url:
             return {"data": self.reviews}
         return {"data": {"id": 12}}
@@ -131,7 +133,11 @@ class CodebaseReview(unittest.TestCase):
               mock.patch.object(cr, "http", fake.http), mock.patch("review.http", fake.http),
               mock.patch.object(cr.subprocess, "run", fake.run),
               mock.patch.object(cr.time, "sleep"), redirect_stdout(out)):
-            code = cr.main(list(args) if args[0] == "file" else ["run", *args, "--work", str(self.work)])
+            if args[0] == "file":
+                code = cr.main(list(args))
+            else:
+                verb = [] if args[0] == "choose" else ["run"]
+                code = cr.main([*verb, *args, "--work", str(self.work)])
         self.assertNotIn(SECRET, out.getvalue())
         return code, out.getvalue(), fake
 
@@ -310,6 +316,44 @@ class CodebaseReview(unittest.TestCase):
         self.assertIn("turned down, by design", text)
         self.assertIn("previous.md", cr.LOOK)
         self.assertIn("previous.md", cr.CHECK)
+
+    # ── the month's repositories ──
+
+    def month(self, last: dict[str, int], outcomes: dict[str, str], limit: int):
+        folder = self.work / "standards/codebase-reviews"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in outcomes.items():
+            (folder / f"{name}.md").write_text(text)
+        services = [{"id": n, "status": "active", "goal": "g", "working_when": "w"} for n in "abcd"]
+        catalog = {"services": [*services, {"id": "old", "status": "archived"}, {"id": "aimless", "status": "active"}]}
+        return cr.month_of(catalog, last, folder, limit)
+
+    def test_the_month_takes_the_never_reviewed_then_the_longest_ago(self) -> None:
+        done = {n: f"# {n}\n\n## Review {i}\n" for n, i in (("c", 5), ("a", 9))}
+        self.assertEqual(self.month({"old": 1, "c": 5, "a": 9, "ecosystem": 10}, done, 3), (["b", "d", "c"], []))
+
+    def test_one_whose_last_review_has_no_outcome_is_passed_over_and_takes_no_place(self) -> None:
+        last = {"c": 5, "a": 9, "b": 12, "d": 13}
+        done = {"c": "## Review 4\n## Review 55\n", "a": "## Review 9\n", "b": "## Review 12\n"}
+        self.assertEqual(self.month(last, done, 2), (["a", "b"], ["c"]))
+
+    def test_the_choice_goes_to_the_workflow_and_a_limit_of_none_takes_none(self) -> None:
+        output = self.work / "output"
+        for limit, chosen in (("4", ["watcher"]), ("", [])):
+            fake = Fake(self.work, [], [])
+            output.write_text("")
+            code, out, _ = self.go("choose", fake=fake, environ={
+                "REVIEW_CODEBASE_REPOSITORIES_MONTHLY": limit, "GITHUB_OUTPUT": str(output)})
+            self.assertEqual((code, fake.sessions), (0, []))
+            self.assertEqual(json.loads(output.read_text().partition("=")[2]), chosen)
+            self.assertIn("This month", out)
+
+    def test_a_named_repository_is_checked_and_asks_the_api_nothing(self) -> None:
+        output = self.work / "output"
+        code, _, fake = self.go("choose", "watcher", environ={"GITHUB_OUTPUT": str(output)})
+        self.assertEqual((code, fake.calls), (0, []))
+        self.assertEqual(json.loads(output.read_text().partition("=")[2]), ["watcher"])
+        self.assertEqual(self.go("choose", "old")[0], 1)
 
     # ── what is kept ──
 

@@ -2674,6 +2674,7 @@ All organization-level, synced from Doppler by infra:
 | `REVIEW_BUDGET_PER_CODEBASE_USD` | variable | The cap on one codebase review, both its sessions together. 0 reviews nothing. |
 | `REVIEW_BUDGET_CODEBASE_MONTHLY_USD` | variable | The cap on the month's codebase reviews, apart from the reviewer's own. 0 reviews nothing. |
 | `REVIEW_CODEBASE_MAX_FINDINGS`, `REVIEW_CODEBASE_MAX_IMPROVEMENTS` | variable | The most findings and improvements one codebase review's task holds. |
+| `REVIEW_CODEBASE_REPOSITORIES_MONTHLY` | variable | The most repositories a month's codebase reviews take. 0 takes none. |
 | `REVIEW_OWNER_LOGIN` | variable | The one GitHub login whose `/reviewer` comments run commands. Unset runs none. |
 
 ### The dry-run
@@ -2774,8 +2775,11 @@ neither on the comment.
 
 `.github/workflows/codebase-review.yml` reviews one repository's existing
 code against the goal `ecosystem.yaml` gives it (ecosystem-standards
-ADR-0021). It runs by hand, from the Actions tab, with the repository's
-name. A run is a dry-run unless `live` is set: the repository's size, the
+ADR-0021). Once a month it reviews up to `REVIEW_CODEBASE_REPOSITORIES_MONTHLY`
+active repositories, one after another: those never reviewed, then the one
+reviewed longest ago, passing over any whose last review has no outcome
+recorded yet. By hand it takes one repository's name or, with none, the ones
+the month would take. A run by hand is a dry-run unless `live` is set: the repository's size, the
 estimated cost and whether a review could start, with no model call and
 nothing written. A live run of `scripts/codebase_review.py`:
 
@@ -2805,7 +2809,8 @@ review of the same repository reads along with the earlier results.
   Code stops at the first step past its budget, so a review can end slightly
   over. One starts only when the rest of
   `REVIEW_BUDGET_CODEBASE_MONTHLY_USD` covers a whole review, and when the
-  API that is running takes the task it will file.
+  API that is running takes the task it will file. A repository the month's
+  budget did not reach goes first the next month.
 - **Never paid for twice.** A re-run does not review. When a run recorded its
   review and could not file the task, a new run with `file-only` files it
   from the record, with no model call.
