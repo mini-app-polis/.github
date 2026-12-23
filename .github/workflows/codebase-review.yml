@@ -1,7 +1,9 @@
 # The codebase review (ecosystem-standards ADR-0021): repositories' existing
 # code, each reviewed against the goal ecosystem.yaml gives it. Monthly, the
 # ones reviewed longest ago, one after another; and by hand, one repository
-# or, with none named, the ones the month would take.
+# or, with none named, the ones the month would take. Once every repository
+# has been reviewed since the last time, the month starts with the ecosystem
+# as a whole; by hand that is the repository named `ecosystem`.
 #
 # The monthly run is live. A run by hand is a dry-run unless `live` is set: the repository's size, the
 # estimated cost and whether a review could start, with no model call and
@@ -34,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       repository:
-        description: "The repository to review, by its name in ecosystem.yaml. Empty: the ones the month would take."
+        description: "The repository to review, by its name in ecosystem.yaml. Or ecosystem, for the whole of it. Empty: the ones the month would take."
         type: string
         default: ""
       live:
@@ -119,6 +121,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the repository under review
+        if: matrix.repository != 'ecosystem'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.ORG }}/${{ matrix.repository }}
@@ -137,7 +140,7 @@ jobs:
       # What the review looks things up in and does not review: what deploys
       # and schedules the repository, and the library it is built on.
       - name: Check out the infrastructure
-        if: github.event_name == 'schedule' || (inputs.live && !inputs.file-only)
+        if: matrix.repository != 'ecosystem' && (github.event_name == 'schedule' || (inputs.live && !inputs.file-only))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.ORG }}/infra
@@ -146,7 +149,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the shared library
-        if: github.event_name == 'schedule' || (inputs.live && !inputs.file-only)
+        if: matrix.repository != 'ecosystem' && (github.event_name == 'schedule' || (inputs.live && !inputs.file-only))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.ORG }}/common-python-utils
@@ -156,6 +159,18 @@ jobs:
 
       - name: Read the catalog
         run: yq -o=json '.' review/standards/ecosystem.yaml > review/ecosystem.json
+
+      # Every active repository, each in a folder of its name. They are
+      # public, so no token is used.
+      - name: Check out every repository
+        if: matrix.repository == 'ecosystem' && !inputs.file-only
+        run: |
+          set -euo pipefail
+          mkdir -p review/code
+          jq -r '.services[] | select(.status == "active" and .goal and .working_when) | .id' review/ecosystem.json |
+            while read -r name; do
+              git clone --quiet --depth 1 --branch dev "https://github.com/${ORG}/${name}.git" "review/code/${name}"
+            done
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: github.event_name == 'schedule' || (inputs.live && !inputs.file-only)
