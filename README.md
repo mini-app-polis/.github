@@ -2665,12 +2665,15 @@ All organization-level, synced from Doppler by infra:
 |---|---|---|
 | `REVIEWER_API_KEY` | secret | The reviewer machine's API key. Without it nothing is reviewed or recorded. |
 | `REVIEWER_ANTHROPIC_API_KEY` | secret | The reviewer's own Anthropic workspace, with its own spend limit. |
-| `REVIEW_MODELS` | variable | `{"promote": model, "agent": model, "command": model}`: the small model for promotes, the stronger for agent pull requests, and the one chat and commands run. |
+| `REVIEW_MODELS` | variable | `{"promote": model, "agent": model, "command": model, "harvest": model, "codebase": model}`: the small model for promotes, the stronger for agent pull requests, and the ones that chat and commands, the harvest and the codebase review run. |
 | `REVIEW_MODEL_PRICES` | variable | `{model: {"input", "output", "cache_write", "cache_read"}}`, USD per million tokens. A model without a price is not run. |
 | `REVIEW_BUDGET_PER_REVIEW_USD` | variable | The cap on one review's estimate. 0 skips every review. |
 | `REVIEW_BUDGET_MONTHLY_USD` | variable | The cap on the month's recorded spend. 0 skips every review. |
 | `REVIEW_BUDGET_PER_COMMAND_USD` | variable | The cap on one chat or command run. 0 skips every command. |
 | `REVIEW_BUDGET_PER_HARVEST_USD` | variable | The cap on one harvest's model calls. 0 groups nothing. |
+| `REVIEW_BUDGET_PER_CODEBASE_USD` | variable | The cap on one codebase review, both its sessions together. 0 reviews nothing. |
+| `REVIEW_BUDGET_CODEBASE_MONTHLY_USD` | variable | The cap on the month's codebase reviews, apart from the reviewer's own. 0 reviews nothing. |
+| `REVIEW_CODEBASE_MAX_FINDINGS`, `REVIEW_CODEBASE_MAX_IMPROVEMENTS` | variable | The most findings and improvements one codebase review's task holds. |
 | `REVIEW_OWNER_LOGIN` | variable | The one GitHub login whose `/reviewer` comments run commands. Unset runs none. |
 
 ### The dry-run
@@ -2766,6 +2769,44 @@ as kind `harvest`. It reads `REVIEW_MODELS` (`harvest`) and
 A `remember:` reply writes nothing when it is made; the harvest reads it.
 Whether a suggestion was applied or dismissed is not read: GitHub records
 neither on the comment.
+
+### The codebase review
+
+`.github/workflows/codebase-review.yml` reviews one repository's existing
+code against the goal `ecosystem.yaml` gives it (ecosystem-standards
+ADR-0021). It runs by hand, from the Actions tab, with the repository's
+name. A run is a dry-run unless `live` is set: the repository's size, the
+estimated cost and whether a review could start, with no model call and
+nothing written. A live run of `scripts/codebase_review.py`:
+
+1. **Looks** through the repository's `dev` with Claude Code, for whether it
+   does what its goal says, wrong or silent failures, security, weak tests,
+   unneeded code, documents that no longer match, and industry practice. It
+   writes each result down as it finds it, so one that stops at its budget
+   keeps what it has.
+2. **Checks** every result in a second session with a fresh context, which
+   drops what the code does not bear out and weighs the rest against each
+   other.
+3. **Keeps** the most important up to the limits, records them with the cost
+   through `POST /v1/reviews/runs` as kind `codebase`, and files one
+   `cowork` task through `POST /v1/tasks`, which also says how many results
+   were left out and which parts were not opened.
+
+A session goes through the task with the owner. What became of each number
+is written in ecosystem-standards' `codebase-reviews/`, which the next
+review of the same repository reads along with the earlier results.
+
+- **Cost.** The look may use three quarters of
+  `REVIEW_BUDGET_PER_CODEBASE_USD` and the check whatever is left. Claude
+  Code stops at the first step past its budget, so a review can end slightly
+  over. One starts only when the rest of
+  `REVIEW_BUDGET_CODEBASE_MONTHLY_USD` covers a whole review.
+- **Read-only.** The sessions run no command, fetch no address (pages are
+  read through search) and write nowhere but their own notes. The
+  repository's own settings, hooks and servers are ignored.
+- **Private.** This repository's logs are public. The script prints counts
+  and costs, reports an error by its status or kind, and never prints what a
+  session said; the workflow uploads no artifact.
 
 ## The dev fixer
 
