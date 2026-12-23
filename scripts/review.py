@@ -709,6 +709,12 @@ mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isRe
 """
 
 
+def severity_of(body: str) -> str:
+    """The severity a finding's body opens with, `**WARN** · ...`; empty when
+    it does not open with one."""
+    return body.split("**")[1] if body.startswith("**") else ""
+
+
 def open_threads(gh: GitHub, number: int) -> list[dict[str, Any]]:
     """The review's own threads still open on the pull request; none when
     they cannot be read, so the review goes on without them."""
@@ -724,8 +730,9 @@ def open_threads(gh: GitHub, number: int) -> list[dict[str, Any]]:
         first = ((node.get("comments") or {}).get("nodes") or [{}])[0]
         if node.get("isResolved") or (first.get("author") or {}).get("login") not in OWN_AUTHORS:
             continue
+        body = first.get("body") or ""
         out.append({"id": node["id"], "comment_id": first.get("databaseId"), "path": node.get("path") or "",
-                    "outdated": bool(node.get("isOutdated")), "body": first.get("body") or "",
+                    "outdated": bool(node.get("isOutdated")), "body": body, "severity": severity_of(body),
                     "answered": (node.get("comments") or {}).get("totalCount", 1) > 1})
     return out
 
@@ -736,9 +743,8 @@ def waiting(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     or the owner's, takes a thread out, so none is tried again and again."""
     out = []
     for t in threads:
-        severity = t["body"].split("**")[1] if t["body"].startswith("**") else ""
-        if not t["answered"] and severity in SEVERITIES:
-            out.append({"path": t["path"], "line": None, "body": t["body"], "severity": severity,
+        if not t["answered"] and t["severity"] in SEVERITIES:
+            out.append({"path": t["path"], "line": None, "body": t["body"], "severity": t["severity"],
                         "thread_id": t["id"], "comment_id": t["comment_id"]})
     return out
 
@@ -972,7 +978,7 @@ def match_threads(comments: list[dict[str, Any]], threads: list[dict[str, Any]])
         if thread is not None:
             left.remove(thread)
         posted.append({"path": c["path"], "line": c.get("line"), "body": c["body"],
-                       "severity": c["body"].split("**")[1],
+                       "severity": severity_of(c["body"]),
                        "thread_id": (thread or {}).get("id"), "comment_id": (thread or {}).get("comment_id")})
     return posted
 
