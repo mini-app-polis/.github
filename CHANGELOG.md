@@ -1,3 +1,9 @@
+## [4.5.1](https://github.com/mini-app-polis/.github/compare/v4.5.0...v4.5.1) (2026-12-23)
+
+### Bug Fixes
+
+* **codebase-review:** never pay twice for a review that could not be filed ([85a1c50](https://github.com/mini-app-polis/.github/commit/85a1c5083fd643fe3d25834bcd2cbf222cf0d4a6))
+
 # [4.5.0](https://github.com/mini-app-polis/.github/compare/v4.4.1...v4.5.0) (2026-12-23)
 
 ### Features
