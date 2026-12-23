@@ -596,7 +596,8 @@ def keep(results: dict[str, dict[str, Any]], verdicts: dict[str, dict[str, Any]]
             continue
         title = " ".join(clip(verdict.get("title") or result.get("title"), MAX_TITLE).split())
         detail = clip(verdict.get("detail") or result.get("detail"), MAX_DETAIL)
-        if not verdict["holds"] or verdict.get("change") is False or result.get("kind") not in KINDS or not title or not detail:
+        if (not verdict["holds"] or verdict.get("change") is False
+                or result.get("kind") not in KINDS or not title or not detail):
             kept.dropped += 1
             continue
         lens = result.get("lens")
