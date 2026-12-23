@@ -32,7 +32,8 @@ printed.
 
 It works in --work, which holds the repository in code/ and
 ecosystem-standards in standards/, with the catalog as JSON in
-ecosystem.json. Everything that sets what a review costs or keeps comes from
+ecosystem.json, and in shared/ the repositories this one is deployed by and
+built on, for the sessions to look things up in. Everything that sets what a review costs or keeps comes from
 the organization's variables, which Doppler syncs:
 
   REVIEW_MODELS                       {"codebase": model}
@@ -124,6 +125,9 @@ KINDS = ("finding", "improvement")
 #: The task's source, on the board and in its key.
 SOURCE = "codebase-review"
 
+#: The share of words two titles must have in common to be the same result's.
+SAME_TITLE = 0.6
+
 #: The longest a result's text may be, so a full task fits on the board.
 MAX_TITLE = 160
 MAX_DETAIL = 1_400
@@ -157,6 +161,11 @@ people using something, say you cannot tell instead of guessing.
   look, not a result by itself. standards/docs/decisions/ holds the decisions
   behind this ecosystem: where one departs from a practice on purpose, check
   only whether its reason still holds.
+- shared/ holds other repositories this one depends on: the infrastructure
+  that deploys and schedules it, and the shared library it calls. They are not
+  under review. Before you write down that something is missing, never runs or
+  is not handled, look there for it. What lives in a repository you cannot
+  see, leave out.
 - previous.md, when it exists, lists earlier reviews' results and what became
   of them. Do not raise again what is there, unless it was turned down for a
   reason that no longer holds, and then say what changed.
@@ -201,8 +210,11 @@ every one of them against the code yourself, and keep only what holds up.
   against each other.
 - Then take them one at a time, the most important first. Open the code the
   result names and whatever could prove it wrong: a caller that already
-  handles it, a test, a setting, a decision in standards/docs/decisions/. A
+  handles it, a test, a setting, a decision in standards/docs/decisions/, or
+  in shared/, the infrastructure that schedules it and the library it calls. A
   result holds only when the code shows it.
+- A result that is true and needs nothing done (harmless, already planned,
+  accepted as it is) asks for no change. Say so, and it is left out.
 - Two results about the same thing: keep the better one and drop the other.
 - previous.md, when it exists, lists earlier reviews' results and what became
   of them. Drop a result that only repeats one of those.
@@ -215,9 +227,13 @@ As soon as you have decided one, write notes/verdicts/ under the same file
 name (notes/verdicts/001.json), because the session may end before you
 finish:
 
-{{"holds": true, "importance": 80, "title": "...", "detail": "..."}}
+{{"of": "...", "holds": true, "change": true, "importance": 80,
+ "title": "...", "detail": "..."}}
 
+- of: the title in the file you are deciding, copied exactly. A verdict whose
+  "of" is another result's title is thrown away.
 - holds: whether the code shows it.
+- change: whether something should be done about it.
 - importance: 1 to 100, how much it matters to the goal against the others.
 - title and detail: only when the original needs correcting, the title under
   {title} characters and the detail under {detail}.
@@ -508,7 +524,7 @@ def run_session(work: Path, folder: str, prompt: str, settings: Settings, budget
 class Kept:
     results: list[dict[str, Any]]  # findings, then improvements, as recorded
     found: int = 0
-    dropped: int = 0  # the second look found they do not hold up
+    dropped: int = 0  # did not hold up on the second look, or ask for no change
     unchecked: int = 0  # the second look did not reach them
     over: int = 0  # held up, and were past the limits
 
@@ -532,6 +548,12 @@ def clip(text: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def same_title(one: Any, other: Any) -> bool:
+    """Whether two titles are the same result's, allowing for small slips."""
+    mine, theirs = (set(re.findall(r"[a-z0-9]+", str(t or "").lower())) for t in (one, other))
+    return bool(mine and theirs) and len(mine & theirs) / len(mine | theirs) >= SAME_TITLE
+
+
 def importance(note: dict[str, Any]) -> float:
     value = note.get("importance")
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
@@ -542,17 +564,20 @@ def keep(results: dict[str, dict[str, Any]], verdicts: dict[str, dict[str, Any]]
     """The most important results that held up, findings first.
 
     Ranked over everything found, then cut: a result nobody checked is not
-    reported as if it had been."""
+    reported as if it had been. Nor is one whose verdict names another
+    result: that verdict was written under the wrong file name, and neither
+    its decision nor its correction is this result's."""
     kept = Kept(results=[], found=len(results))
     held: dict[str, list[tuple[float, float, dict[str, Any]]]] = {kind: [] for kind in KINDS}
     for name, result in results.items():
         verdict = verdicts.get(name)
-        if verdict is None or not isinstance(verdict.get("holds"), bool):
+        if (verdict is None or not isinstance(verdict.get("holds"), bool)
+                or not same_title(verdict.get("of"), result.get("title"))):
             kept.unchecked += 1
             continue
         title = " ".join(clip(verdict.get("title") or result.get("title"), MAX_TITLE).split())
         detail = clip(verdict.get("detail") or result.get("detail"), MAX_DETAIL)
-        if not verdict["holds"] or result.get("kind") not in KINDS or not title or not detail:
+        if not verdict["holds"] or verdict.get("change") is False or result.get("kind") not in KINDS or not title or not detail:
             kept.dropped += 1
             continue
         lens = result.get("lens")
@@ -608,7 +633,7 @@ def left_out(kept: Kept) -> str:
     if kept.over:
         parts.append(f"{kept.over} held up and mattered less than these.")
     if kept.dropped:
-        parts.append(f"{kept.dropped} did not hold up on a second look.")
+        parts.append(f"{kept.dropped} did not hold up on a second look, or needed nothing done.")
     if kept.unchecked:
         parts.append(f"{kept.unchecked} the second look did not reach.")
     return " ".join(parts)

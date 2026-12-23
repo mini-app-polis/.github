@@ -78,6 +78,26 @@ jobs:
           path: review/standards
           persist-credentials: false
 
+      # What the review looks things up in and does not review: what deploys
+      # and schedules the repository, and the library it is built on.
+      - name: Check out the infrastructure
+        if: inputs.live && !inputs.file-only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ORG }}/infra
+          ref: dev
+          path: review/shared/infra
+          persist-credentials: false
+
+      - name: Check out the shared library
+        if: inputs.live && !inputs.file-only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ORG }}/common-python-utils
+          ref: dev
+          path: review/shared/common-python-utils
+          persist-credentials: false
+
       - name: Read the catalog
         run: yq -o=json '.' review/standards/ecosystem.yaml > review/ecosystem.json
 

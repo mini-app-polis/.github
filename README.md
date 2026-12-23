@@ -2785,12 +2785,16 @@ nothing written. A live run of `scripts/codebase_review.py`:
    writes each result down as it finds it, so one that stops at its budget
    keeps what it has.
 2. **Checks** every result in a second session with a fresh context, which
-   drops what the code does not bear out and weighs the rest against each
-   other.
+   drops what the code does not bear out or what needs nothing done, and
+   weighs the rest against each other. Each verdict names the result it is
+   about; one that names another is not used.
 3. **Keeps** the most important up to the limits, records them with the cost
    through `POST /v1/reviews/runs` as kind `codebase`, and files one
    `cowork` task through `POST /v1/tasks`, which also says how many results
    were left out and which parts were not opened.
+
+Both sessions can look things up in `infra` and `common-python-utils`, so
+something handled there is not reported as missing.
 
 A session goes through the task with the owner. What became of each number
 is written in ecosystem-standards' `codebase-reviews/`, which the next
