@@ -2634,7 +2634,10 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   a cap was reached, the run failed, or its change touched a workflow file
   and was dropped. A `dev` head that merged a review fix is reviewed, and its
   findings are accepted or left open but never fixed again, so a fix never
-  chases its own findings. The run is recorded as a command run. The caller
+  chases its own findings. A thread left with no reply at all, because a cap
+  or an outage kept the run from it, is taken up by the next review, or by
+  rerunning the promote's CI on the same head; one with any reply is not
+  tried again. The run is recorded as a command run. The caller
   passes `AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY` (pipeline.yml
   does).
 - **Later reviews settle earlier threads.** Each review reads its own threads

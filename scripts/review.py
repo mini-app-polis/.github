@@ -696,7 +696,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(last: 100) {
         nodes {
           id isResolved isOutdated path
-          comments(first: 1) { nodes { databaseId body author { login } } }
+          comments(first: 1) { totalCount nodes { databaseId body author { login } } }
         }
       }
     }
@@ -725,7 +725,21 @@ def open_threads(gh: GitHub, number: int) -> list[dict[str, Any]]:
         if node.get("isResolved") or (first.get("author") or {}).get("login") not in OWN_AUTHORS:
             continue
         out.append({"id": node["id"], "comment_id": first.get("databaseId"), "path": node.get("path") or "",
-                    "outdated": bool(node.get("isOutdated")), "body": first.get("body") or ""})
+                    "outdated": bool(node.get("isOutdated")), "body": first.get("body") or "",
+                    "answered": (node.get("comments") or {}).get("totalCount", 1) > 1})
+    return out
+
+
+def waiting(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The findings of open threads nobody has answered, as a fix run takes
+    them: a cap or an outage kept an earlier run from them. Any reply, a run's
+    or the owner's, takes a thread out, so none is tried again and again."""
+    out = []
+    for t in threads:
+        severity = t["body"].split("**")[1] if t["body"].startswith("**") else ""
+        if not t["answered"] and severity in SEVERITIES:
+            out.append({"path": t["path"], "line": None, "body": t["body"], "severity": severity,
+                        "thread_id": t["id"], "comment_id": t["comment_id"]})
     return out
 
 
@@ -834,6 +848,8 @@ def run() -> int:
     last = api.last_commit(name, number)
     if last == head:
         print(f"{head[:7]} is already reviewed.")
+        # A rerun: what the first run could not answer is tried now.
+        fix_gate(gh, api, number=number, head=head, posted=waiting(open_threads(gh, number)))
         return 0
     pr_files = gh.pages(f"pulls/{number}/files")
     files = pr_files
@@ -918,8 +934,10 @@ def run() -> int:
     api.record({"repository": name, "pull_request": number, "kind": kind, "outcome": "reviewed",
                 "cost_usd": round(cost, 6), "findings": count(findings), "last_commit": head})
     known = {t["id"] for t in threads}
-    fix_gate(gh, api, number=number, head=head, posted=match_threads(
-        comments, [t for t in open_threads(gh, number) if t["id"] not in known] if comments else []))
+    addressed = {a.get("id") for a in review.get("threads") or [] if a.get("addressed")}
+    new = [t for t in open_threads(gh, number) if t["id"] not in known] if comments else []
+    fix_gate(gh, api, number=number, head=head, posted=match_threads(comments, new)
+             + waiting([t for t in threads if t["id"] not in addressed]))
     print(f"Reviewed {kind} #{number} at {head[:7]} with {model}: {len(findings)} finding(s), ${cost:.4f}.")
     return 0
 

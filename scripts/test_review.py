@@ -540,9 +540,9 @@ class Run(Fakes):
 
 
 def thread(tid: str, *, author: str = "github-actions", resolved: bool = False,
-           comment_id: int = 41) -> dict:
+           comment_id: int = 41, comments: int = 1) -> dict:
     return {"id": tid, "isResolved": resolved, "isOutdated": True, "path": "uv.lock",
-            "comments": {"nodes": [{"databaseId": comment_id, "body": "**ERROR** · general\n\nPinned to a branch.",
+            "comments": {"totalCount": comments, "nodes": [{"databaseId": comment_id, "body": "**ERROR** · general\n\nPinned to a branch.",
                                     "author": {"login": author}}]}}
 
 
@@ -550,6 +550,31 @@ class Threads(Fakes):
     """Earlier reviews' open threads: shown to the model, settled when addressed."""
 
     go = Run.go
+    fix_outputs = Run.fix_outputs
+
+    def test_a_rerun_fixes_the_threads_the_first_run_left_unanswered(self) -> None:
+        self.last = HEAD
+        self.threads = [thread("T1"), thread("T2", comments=2), thread("T3", author="kaiano"),
+                        thread("T4", resolved=True)]
+        outputs = self.fix_outputs()
+        self.assertEqual((outputs["fix"], outputs["edit"]), ("true", "true"))
+        self.assertEqual(outputs["prompt_text"].count("## Finding"), 1)
+        self.assertIn("## Finding 1: uv.lock", outputs["prompt_text"])
+        self.assertFalse(self.posted("/pulls/7/reviews"))
+
+    def test_a_rerun_with_every_thread_answered_runs_and_says_nothing(self) -> None:
+        self.last = HEAD
+        self.threads = [thread("T1", comments=2)]
+        self.assertEqual(self.fix_outputs()["fix"], "false")
+        self.assertFalse(self.posted("/issues/7/comments"))
+
+    def test_a_later_review_fixes_an_unanswered_thread_with_its_own_findings(self) -> None:
+        self.threads = [thread("T1"), thread("T2", comment_id=42)]
+        self.thread_answers = [{"id": "T2", "addressed": True, "note": "Gone."}]
+        prompt = self.fix_outputs()["prompt_text"]
+        self.assertIn("## Finding 1: src/a.py:2", prompt)
+        self.assertIn("## Finding 2: uv.lock", prompt)
+        self.assertEqual(prompt.count("## Finding"), 2)
 
     def prompt(self) -> str:
         return [b for m, u, b in self.calls if "anthropic" in u][0]["messages"][0]["content"]
