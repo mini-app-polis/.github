@@ -9,6 +9,9 @@
 # records them with the cost through the API, and files one task for a
 # working session. It changes no code and opens no pull request or Issue.
 #
+# A re-run never reviews, since it would pay again. A run that recorded its
+# review and could not file the task is finished with `file-only`.
+#
 # This log is public and the results are not. scripts/codebase_review.py
 # prints counts and costs only, and this workflow uploads no artifact; keep
 # both that way.
@@ -29,6 +32,10 @@ on:
         required: true
       live:
         description: "Review it and file the task. Off: the dry-run, no model call and nothing written."
+        type: boolean
+        default: false
+      file-only:
+        description: "Only file the task of its newest recorded review, when the run that made it could not. No model call."
         type: boolean
         default: false
 
@@ -75,18 +82,19 @@ jobs:
         run: yq -o=json '.' review/standards/ecosystem.yaml > review/ecosystem.json
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: inputs.live
+        if: inputs.live && !inputs.file-only
         with:
           node-version: "22"
 
       - name: Install Claude Code
-        if: inputs.live
+        if: inputs.live && !inputs.file-only
         run: npm install -g "@anthropic-ai/claude-code@2.1.296"
 
       - name: Review
         env:
           REPOSITORY: ${{ inputs.repository }}
           LIVE: ${{ inputs.live }}
+          FILE_ONLY: ${{ inputs.file-only }}
           API_KEY: ${{ secrets.REVIEWER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
           REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
@@ -97,7 +105,7 @@ jobs:
           REVIEW_CODEBASE_MAX_IMPROVEMENTS: ${{ vars.REVIEW_CODEBASE_MAX_IMPROVEMENTS }}
         run: |
           set -euo pipefail
-          args=()
+          args=(run "$REPOSITORY" --work review)
           if [ "$LIVE" = "true" ]; then args+=(--live); fi
-          python3 scripts/codebase_review.py run "$REPOSITORY" --work review "${args[@]}" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$FILE_ONLY" = "true" ]; then args=(file "$REPOSITORY"); fi
+          python3 scripts/codebase_review.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

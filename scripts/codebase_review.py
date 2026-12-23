@@ -17,7 +17,14 @@ codebase-review.yml runs this by hand (ecosystem-standards ADR-0021):
       matters. The most important are kept, up to the limits, recorded
       through the API with the cost, and filed as one board task for a
       working session, which also says what was left out and what was not
-      opened.
+      opened. Before anything is spent it checks that the API takes the
+      task, and it never reviews on a re-run of a run, which would pay for
+      the same review again.
+
+  file REPOSITORY
+      Files the task of the repository's newest recorded review, for a run
+      that recorded its review and could not file it. No model call. Filing
+      it twice makes one task.
 
 The log is public and the results are not: this prints counts and costs,
 never a result, and an error by its kind alone. Neither session's output is
@@ -113,6 +120,9 @@ LENSES = {
 }
 
 KINDS = ("finding", "improvement")
+
+#: The task's source, on the board and in its key.
+SOURCE = "codebase-review"
 
 #: The longest a result's text may be, so a full task fits on the board.
 MAX_TITLE = 160
@@ -351,6 +361,11 @@ class ReviewApi(Api):
     def record_review(self, run: dict[str, Any]) -> int:
         return int(http("POST", f"{self.base}/v1/reviews/runs",
                         headers=self.headers, body=run)["data"]["id"])
+
+    def takes_reviews(self) -> bool:
+        """Whether the API that is running accepts a codebase review's task."""
+        schemas = http("GET", f"{self.base}/openapi.json", headers=self.headers)["components"]["schemas"]
+        return SOURCE in schemas["TaskCreateRequest"]["properties"]["source"].get("enum", [])
 
     def file_task(self, request: dict[str, Any]) -> None:
         http("POST", f"{self.base}/v1/tasks", headers=self.headers, body=request)
@@ -599,31 +614,31 @@ def left_out(kept: Kept) -> str:
     return " ".join(parts)
 
 
-def task_request(scope: Scope, review_id: int, kept: Kept, covered: str, cost: float,
-                 today: datetime) -> dict[str, Any]:
+def task_request(name: str, commit: str, review_id: int, results: list[dict[str, Any]],
+                 left: str, covered: str, cost: float, day: datetime) -> dict[str, Any]:
     sections = []
     for kind, label in zip(KINDS, ("Findings", "Improvements"), strict=True):
         blocks = []
-        for n, r in enumerate(kept.results, 1):
+        for n, r in enumerate(results, 1):
             if r["kind"] != kind:
                 continue
             place = f"\nIn {r['path']}" + (f", line {r['line']}" if r.get("line") else "") if r.get("path") else ""
             blocks.append(f"{n}. {r['title']} ({r['lens']}){place}\n{r['detail']}")
         sections.append({"label": label, "text": "\n\n".join(blocks) or "None."})
-    sections.append({"label": "Left out", "text": left_out(kept)})
+    sections.append({"label": "Left out", "text": left})
     sections.append({"label": "Covered", "text": covered})
     return {
-        "source": "codebase-review",
-        "external_id": f"codebase-review.{scope.name}.{review_id}",
+        "source": SOURCE,
+        "external_id": f"{SOURCE}.{name}.{review_id}",
         "draft": {
-            "title": f"Go through {scope.name}'s codebase review of {today.day} {today:%B %Y}",
-            "where": scope.name,
+            "title": f"Go through {name}'s codebase review of {day.day} {day:%B %Y}",
+            "where": name,
             "effort": "S",
             "labels": ["cowork"],
             "done_when": (
                 "1. The owner has accepted or turned down every result below. "
                 "2. Each accepted one is a task of its own. "
-                f"3. codebase-reviews/{scope.name}.md in ecosystem-standards says what became of "
+                f"3. codebase-reviews/{name}.md in ecosystem-standards says what became of "
                 f"each number, under Review {review_id}."
             ),
             "constraints": (
@@ -631,7 +646,7 @@ def task_request(scope: Scope, review_id: int, kept: Kept, covered: str, cost: f
                 "its number and never describes an open weakness."
             ),
             "body": (
-                f"Codebase review {review_id} of {scope.name} at {scope.commit[:7]}, against its goal in "
+                f"Codebase review {review_id} of {name} at {commit[:7]}, against its goal in "
                 f"ecosystem.yaml (ADR-0021). It cost ${cost:.2f}. The results are the most important "
                 "that held up, in order."
             ),
@@ -641,6 +656,23 @@ def task_request(scope: Scope, review_id: int, kept: Kept, covered: str, cost: f
 
 
 # ── run ───────────────────────────────────────────────────────────────────
+
+
+def file_newest(args: argparse.Namespace) -> int:
+    """File the newest recorded review's task."""
+    if not env("API_KEY"):
+        raise Failure("no reviewer API key (REVIEWER_API_KEY)")
+    api = ReviewApi(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+    reviews = quietly("Reading the review", api.reviews, args.repository)
+    if not reviews:
+        raise Failure(f"no codebase review of {args.repository} is recorded")
+    newest = reviews[0]
+    unknown = "Not kept: this task was filed from the review's record, not by the run that made it."
+    quietly("Filing the task", api.file_task, task_request(
+        args.repository, newest["last_commit"], newest["id"], newest["results"], unknown, unknown,
+        float(newest["cost_usd"]), datetime.fromisoformat(newest["recorded_at"])), tries=3)
+    print(f"Filed review {newest['id']} of {args.repository}: {len(newest['results'])} listed. No model call.")
+    return 0
 
 
 def run(args: argparse.Namespace) -> int:
@@ -667,6 +699,10 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if reason is None and not env("ANTHROPIC_API_KEY"):
         reason = "no model key (REVIEWER_ANTHROPIC_API_KEY)"
+    if reason is None and int(env("GITHUB_RUN_ATTEMPT", "1")) > 1:
+        raise Failure("a re-run would pay for the review again; start a new run, or file the recorded one")
+    if reason is None and api and not quietly("Asking whether the API takes the task", api.takes_reviews):
+        raise Failure("the API does not take a codebase review's task yet; nothing was spent")
     if reason or api is None:
         print(f"::warning::Not reviewed: {reason}.")
         if api:
@@ -704,8 +740,13 @@ def run(args: argparse.Namespace) -> int:
         "repository": scope.name, "kind": "codebase", "outcome": "reviewed",
         "cost_usd": round(cost, 6), "last_commit": scope.commit, "results": kept.results,
     }, tries=3)
-    quietly("Filing the task", api.file_task, task_request(
-        scope, review_id, kept, coverage(scope, look, check), cost, datetime.now(UTC)), tries=3)
+    try:
+        quietly("Filing the task", api.file_task, task_request(
+            scope.name, scope.commit, review_id, kept.results, left_out(kept),
+            coverage(scope, look, check), cost, datetime.now(UTC)), tries=3)
+    except Failure as exc:
+        raise Failure(f"{exc}. Review {review_id} is recorded (${cost:.2f}); file it with the "
+                      "workflow's file-only input, and do not review again") from None
     print(f"Review {review_id}: ${cost:.2f}. {left_out(kept)} One task filed.")
     if "failed" in (look.ended, check.ended if check else ""):
         print("::error::A session ended early on an error; the task says so.")
@@ -720,9 +761,11 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("repository")
     one.add_argument("--work", required=True)
     one.add_argument("--live", action="store_true")
+    again = sub.add_parser("file", help="file the newest recorded review's task")
+    again.add_argument("repository")
     args = parser.parse_args(argv)
     try:
-        return run(args)
+        return run(args) if args.command == "run" else file_newest(args)
     except Failure as exc:
         print(f"::error::{exc}")
     except Exception as exc:  # noqa: BLE001 - its text could hold a result

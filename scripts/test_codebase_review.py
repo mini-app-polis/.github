@@ -66,6 +66,7 @@ class Fake:
         self.sessions: list[tuple[list[str], str, dict]] = []
         self.look_end: dict = {"subtype": "success", "total_cost_usd": 4.0}
         self.refuse: str | None = None
+        self.sources = ["manual", "codebase-review"]
 
     def http(self, method, url, *, headers=None, body=None, timeout=60):
         self.calls.append((method, url, body))
@@ -73,6 +74,9 @@ class Fake:
             raise cr.Failure(f"POST {url}: HTTP 422 {json.dumps(body)}")
         if url.endswith("/spend"):
             return {"data": {"cost_usd": 99, "codebase_cost_usd": self.spent}}
+        if url.endswith("/openapi.json"):
+            return {"components": {"schemas": {"TaskCreateRequest": {
+                "properties": {"source": {"enum": self.sources}}}}}}
         if "/reviews/codebase/" in url:
             return {"data": self.reviews}
         return {"data": {"id": 12}}
@@ -121,11 +125,11 @@ class CodebaseReview(unittest.TestCase):
     def go(self, *args: str, fake: Fake | None = None, environ: dict | None = None):
         fake = fake or Fake(self.work, [], [])
         out = io.StringIO()
-        with (mock.patch.dict(os.environ, {**ENV, **(environ or {})}, clear=False),
+        with (mock.patch.dict(os.environ, {**ENV, "GITHUB_RUN_ATTEMPT": "1", **(environ or {})}),
               mock.patch.object(cr, "http", fake.http), mock.patch("review.http", fake.http),
               mock.patch.object(cr.subprocess, "run", fake.run),
               mock.patch.object(cr.time, "sleep"), redirect_stdout(out)):
-            code = cr.main(["run", *args, "--work", str(self.work)])
+            code = cr.main(list(args) if args[0] == "file" else ["run", *args, "--work", str(self.work)])
         self.assertNotIn(SECRET, out.getvalue())
         return code, out.getvalue(), fake
 
@@ -253,6 +257,36 @@ class CodebaseReview(unittest.TestCase):
                 code, out, _ = self.go("watcher", "--live", fake=fake)
                 self.assertEqual(code, 1)
                 self.assertIn("HTTP 422", out)
+                self.assertEqual("Review 12 is recorded" in out, route == "/tasks")
+
+    def test_nothing_is_spent_when_the_api_would_not_take_the_task(self) -> None:
+        fake = Fake(self.work, [result()], [{"holds": True}])
+        fake.sources = ["manual"]
+        code, out, _ = self.go("watcher", "--live", fake=fake)
+        self.assertEqual((code, fake.sessions, fake.posted("/runs")), (1, [], []))
+        self.assertIn("nothing was spent", out)
+
+    def test_a_re_run_never_reviews(self) -> None:
+        code, _, fake = self.go("watcher", "--live", environ={"GITHUB_RUN_ATTEMPT": "2"})
+        self.assertEqual((code, fake.sessions), (1, []))
+
+    def test_a_recorded_review_is_filed_without_a_model_call(self) -> None:
+        fake = Fake(self.work, [], [])
+        fake.reviews = [{"id": 9, "recorded_at": "2026-12-23T19:33:59.123456Z", "last_commit": "b" * 40,
+                         "cost_usd": 1.25, "results": [result(), result("improvement")]},
+                        {"id": 3, "results": []}]
+        code, out, _ = self.go("file", "watcher", fake=fake)
+        self.assertEqual((code, fake.sessions, fake.posted("/runs")), (0, [], []))
+        task = fake.posted("/tasks")[0]
+        self.assertEqual(task["external_id"], "codebase-review.watcher.9")
+        self.assertIn("23 December 2026", task["draft"]["title"])
+        self.assertIn("$1.25", task["draft"]["body"])
+        self.assertIn("2 listed", out)
+
+    def test_filing_with_no_recorded_review_says_so(self) -> None:
+        code, out, fake = self.go("file", "watcher")
+        self.assertEqual((code, fake.posted("/tasks")), (1, []))
+        self.assertIn("no codebase review of watcher", out)
 
     def test_an_unexpected_error_is_reported_by_its_kind(self) -> None:
         fake = Fake(self.work, [result()], [{"holds": True}])
@@ -303,10 +337,9 @@ class CodebaseReview(unittest.TestCase):
         self.assertNotIn("line", only)
 
     def test_a_full_task_fits_the_request(self) -> None:
-        scope = cr.Scope("watcher", "", "a" * 40, ["a"], 1)
         full = {"kind": "finding", "lens": "industry practice", "title": "t" * cr.MAX_TITLE,
                 "detail": "d" * cr.MAX_DETAIL, "path": "p" * 100, "line": 1}
-        request = cr.task_request(scope, 1, cr.Kept(results=[full] * 10), "c", 1.0,
+        request = cr.task_request("watcher", "a" * 40, 1, [full] * 10, "l", "c", 1.0,
                                   datetime(2027, 1, 5, tzinfo=UTC))
         draft = request["draft"]
         self.assertLess(max(len(s["text"]) for s in draft["sections"]), 20_000)
