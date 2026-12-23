@@ -1,3 +1,13 @@
+# [4.3.0](https://github.com/mini-app-polis/.github/compare/v4.2.0...v4.3.0) (2026-12-23)
+
+### Bug Fixes
+
+* **deps:** open an npm dependency fix only when CI's npm can install it ([bd2325f](https://github.com/mini-app-polis/.github/commit/bd2325fc5cae23934bae322664f3d63485d46fee))
+
+### Features
+
+* **review:** report a finished check once a promote's review is over ([292fe1d](https://github.com/mini-app-polis/.github/commit/292fe1d234b2a4f83373a685e600611d9c494857))
+
 # [4.2.0](https://github.com/mini-app-polis/.github/compare/v4.1.2...v4.2.0) (2026-12-23)
 
 ### Features
