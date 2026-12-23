@@ -310,6 +310,7 @@ class Fakes(unittest.TestCase):
         self.last = None
         self.spent = 0.0
         self.severity = "WARN"
+        self.extra_findings: list[dict] = []
         self.head_message = "feat: a change"
         self.threads: list[dict] = []
         self.thread_answers: list[dict] = []
@@ -348,7 +349,8 @@ class Fakes(unittest.TestCase):
             return {
                 "content": [{"type": "tool_use", "name": "post_review", "input": {
                     "summary": "Fine.", "walkthrough": [], "threads": self.thread_answers,
-                    "findings": [{"path": "src/a.py", "line": 2, "severity": self.severity, "rule": "general", "message": "Hm."}]}}],
+                    "findings": [{"path": "src/a.py", "line": 2, "severity": self.severity, "rule": "general", "asks": "change", "message": "Hm."},
+                                 *self.extra_findings]}}],
                 "usage": {"input_tokens": 100, "output_tokens": 50},
             }
         return {}
@@ -386,6 +388,40 @@ class Run(Fakes):
         self.assertEqual(record["last_commit"], HEAD)
         self.assertEqual(record["findings"], {"error": 0, "warn": 1, "info": 0})
         self.assertAlmostEqual(record["cost_usd"], (100 * 2 + 50 * 10) / 1e6)
+
+    def test_a_change_and_a_question_are_posted_and_one_asking_nothing_is_dropped_and_logged(self) -> None:
+        self.extra_findings = [
+            {"path": "src/a.py", "line": 2, "severity": "WARN", "rule": "general", "asks": "question",
+             "message": "Is the retry meant to be unbounded?"},
+            {"path": "src/a.py", "line": 3, "severity": "WARN", "rule": "general", "asks": "nothing",
+             "message": "No defect here; withdrawn."},
+        ]
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+             mock.patch.object(review, "http", self.fake_http), \
+             mock.patch.object(review, "file_map", lambda w: ["src/a.py"]), \
+             redirect_stdout(out):
+            self.assertEqual(review.main(["run"]), 0)
+        body = self.posted("/pulls/7/reviews")[0]["body"]
+        self.assertIn("Hm.", body)
+        self.assertIn("Is the retry meant to be unbounded?", body)
+        self.assertNotIn("withdrawn", body)
+        self.assertIn("Dropped 1 finding(s)", out.getvalue())
+        self.assertIn("No defect here; withdrawn.", out.getvalue())
+        self.assertEqual(self.posted("/v1/reviews/runs")[0]["findings"], {"error": 0, "warn": 2, "info": 0})
+
+    def test_the_schema_requires_what_a_finding_asks(self) -> None:
+        item = review.REVIEW_TOOL["input_schema"]["properties"]["findings"]["items"]
+        self.assertIn("asks", item["required"])
+        self.assertEqual(item["properties"]["asks"]["enum"], ["change", "question", "nothing"])
+        self.assertIn("withdrawn", review.INSTRUCTIONS)
+        self.assertIn("from the files provided", review.INSTRUCTIONS)
+
+    def test_askers_keeps_changes_and_questions_at_any_severity(self) -> None:
+        found = [{"asks": a, "severity": s} for a in ("change", "question", "nothing") for s in ("ERROR", "INFO")]
+        kept, dropped = review.askers(found + [{"severity": "WARN"}])
+        self.assertEqual([f["asks"] for f in kept], ["change", "change", "question", "question"])
+        self.assertEqual(len(dropped), 3)
 
     def fix_outputs(self) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as tmp:
