@@ -112,6 +112,20 @@ class Harvest(unittest.TestCase):
         text = "# Rejected\n\nIntro.\n\n- Name constants: too noisy\n- Short functions: subjective\n"
         self.assertEqual(harvest.rejected_titles(text), ["Name constants", "Short functions"])
 
+    def test_an_accepted_finding_and_the_reviewers_replies_are_not_points(self) -> None:
+        bot, owner = {"login": harvest.REVIEWER_LOGIN}, {"login": "me"}
+        comments = [
+            {"id": 1, "user": bot, "body": "Name it."},
+            {"id": 2, "user": bot, "body": "The cap is unnamed."},
+            {"id": 3, "user": bot, "in_reply_to_id": 2, "body": "**ACCEPTED**: the cap is meant"},
+            {"id": 4, "user": bot, "in_reply_to_id": 1, "body": "**FIXED** in https://pr/9: named it"},
+            {"id": 5, "user": owner, "in_reply_to_id": 1, "body": "Agreed."},
+        ]
+        with mock.patch.object(harvest, "resolved_threads", lambda *a: {1: True, 2: True}), \
+             mock.patch.object(harvest, "gh_get", lambda path: comments if "/pulls/" in path else []):
+            points = harvest.points_from_pull_request("o/r", 7, "me")
+        self.assertEqual([(p["source"], p["text"]) for p in points], [("review", "Name it."), ("owner", "Agreed.")])
+
     def test_owner_commands_are_not_points(self) -> None:
         self.assertEqual(harvest.owner_point("/reviewer fix it", "u"), [])
         self.assertEqual(harvest.owner_point("remember: no magic numbers", "u")[0]["source"], "remember")

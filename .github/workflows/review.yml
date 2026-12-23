@@ -4,10 +4,10 @@
 # pull request's run; scripts/review.py is the review (README, "The pull
 # request reviewer").
 #
-# It blocks through its findings, not its check. Each ERROR is a review
-# thread, and the main ruleset requires conversations resolved before a
-# merge, so an open finding holds the promote until it is resolved; WARN
-# and INFO go in the review body and hold nothing.
+# It blocks through its findings, not its check. Each finding, of any
+# severity, is a review thread, and the main ruleset requires conversations
+# resolved before a merge, so an open finding holds the promote until it is
+# resolved.
 #
 # A promote waits for its review. infra's ruleset on main requires the
 # `finished` job's check, which reports once the review of that head is over
@@ -17,14 +17,19 @@
 # failed run of it shows red and holds nothing. On any other pull request
 # `finished` is skipped, which GitHub counts as passed.
 #
-# **ERROR findings are fixed at once.** When the review posts an ERROR
-# thread, the same job runs Claude Code on the promote's head with those
-# findings, under the command budget and the month's cap. A change goes on
-# a review-fix/ branch and a pull request into dev, opened as the agent App
-# so its checks run and automerge takes it; the promote is told with a
-# "Fixing:" comment. A finding the run declines is said on the promote. A dev
-# head that merged a review fix is not fixed again, and the owner still
-# resolves every thread.
+# **Every finding gets an outcome at once.** When the review posts findings,
+# the same job runs Claude Code on the promote's head with them, under the
+# command budget and the month's cap, and answers each thread:
+#   FIXED        the change goes on a review-fix/ branch and a pull request
+#                into dev, opened as the agent App so its checks run and
+#                automerge takes it. The next review resolves the thread when
+#                it sees the fix.
+#   ACCEPTED     WARN and INFO only: the reason is posted and the thread
+#                resolved. The owner can reopen it.
+#   NEEDS OWNER  the question is posted and the thread stays open.
+# An ERROR not fixed, and a finding with no outcome (a cap reached, a failed
+# run), stay open too. On a dev head that merged a review fix, findings are
+# accepted or left open and never fixed again.
 #
 # What it reads, all the organization's, synced from Doppler:
 #   secrets   REVIEWER_API_KEY (records runs and reads the month's spend and
@@ -117,7 +122,9 @@ jobs:
 
       # Resolving a review thread needs a token that may: the workflow's may
       # not. The agent App's, when its secrets are set; without it the review
-      # still replies to the threads it finds addressed and leaves them open.
+      # still replies to the threads it settles and leaves them open.
+      # Contents write is asked for as well as pull requests because GitHub does
+      # not document which of the two resolving a thread needs.
       - name: Mint the agent App's token to resolve threads
         id: resolve-token
         continue-on-error: true
@@ -127,6 +134,7 @@ jobs:
           private-key: ${{ secrets.agent-app-private-key }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
+          permission-contents: write
           permission-pull-requests: write
 
       - name: Review the pull request
@@ -151,8 +159,9 @@ jobs:
           OWN_CHECK: review
         run: python3 "${FLEET_DIR}/scripts/review.py" run
 
-      # The ERROR findings, fixed now: Claude Code on the promote's head with
-      # the findings review.py wrote, then a pull request into dev.
+      # The findings, answered now: Claude Code on the promote's head with
+      # the findings review.py wrote, then a pull request into dev for what it
+      # fixed and a reply on every thread.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.review.outputs.fix == 'true'
         with:
@@ -162,7 +171,7 @@ jobs:
         if: steps.review.outputs.fix == 'true'
         run: npm install -g "@anthropic-ai/claude-code@2.1.296"
 
-      - name: Fix the ERROR findings
+      - name: Fix, accept or hand back each finding
         id: fix
         if: steps.review.outputs.fix == 'true'
         env:
@@ -171,15 +180,18 @@ jobs:
           MODEL: ${{ steps.review.outputs.model }}
           BUDGET: ${{ steps.review.outputs.budget }}
           PROMPT: ${{ steps.review.outputs.prompt }}
+          MAY_EDIT: ${{ steps.review.outputs.edit }}
         run: |
           set +e
+          tools=(Read Glob Grep "Bash(git diff *)" "Bash(git status *)")
+          [ "$MAY_EDIT" = true ] && tools+=(Edit Write)
           claude -p \
             --model "$MODEL" \
             --max-budget-usd "$BUDGET" \
             --max-turns 40 \
             --output-format json \
             --permission-mode dontAsk \
-            --allowedTools Read Edit Write Glob Grep "Bash(git diff *)" "Bash(git status *)" \
+            --allowedTools "${tools[@]}" \
             < "$PROMPT" > "$RUNNER_TEMP/review-fix.json"
           jq -r '.result // empty' "$RUNNER_TEMP/review-fix.json" > "$RUNNER_TEMP/review-fix.md" 2>/dev/null
           changed=$(git status --porcelain -- . ':(exclude,glob)**/.coverage' ':(exclude,glob)**/.coverage.*')
@@ -187,7 +199,7 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           elif printf '%s\n' "$changed" | grep -q ' \.github/workflows/'; then
             git checkout -- . && git clean -fdq
-            echo "The fix touched a workflow file, which it may not: nothing pushed." >> "$RUNNER_TEMP/review-fix.md"
+            echo "dropped=it touched a workflow file, which it may not" >> "$GITHUB_OUTPUT"
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -214,6 +226,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Open the fix pull request
+        id: open
         if: steps.fix.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -229,33 +242,36 @@ jobs:
           git config user.email "${bot_id}+${bot}@users.noreply.github.com"
           git switch -c "$BRANCH"
           git add -A -- . ':(exclude,glob)**/.coverage' ':(exclude,glob)**/.coverage.*'
-          git commit -q -m "fix(review): address the review's ERROR findings on #${PR_NUMBER}"
+          git commit -q -m "fix(review): address the review's findings on #${PR_NUMBER}"
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
           {
-            echo "The review's ERROR findings on #${PR_NUMBER}, fixed by Claude Code in the review run. Into \`dev\` it merges itself once every check passes; the promote's threads are still the owner's to resolve."
+            echo "What the review found on #${PR_NUMBER}, fixed by Claude Code in the review run. Into \`dev\` it merges itself once every check passes; the promote's next review resolves the threads it sees fixed."
             echo
             echo "### What the fix says"
             echo
             cat "$RUNNER_TEMP/review-fix.md"
           } > "$RUNNER_TEMP/fix-body.md"
           url=$(gh pr create -R "$GITHUB_REPOSITORY" --base dev --head "$BRANCH" \
-            --title "fix(review): address the review's ERROR findings on #${PR_NUMBER}" \
+            --title "fix(review): address the review's findings on #${PR_NUMBER}" \
             --body-file "$RUNNER_TEMP/fix-body.md")
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
           GH_TOKEN="$COMMENT_TOKEN" gh pr comment "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --body "Fixing: ${url}"
           echo "Opened $url"
 
-      - name: Say what was declined
-        if: steps.fix.conclusion == 'success' && steps.fix.outputs.changed != 'true'
+      # Every thread is answered, whatever became of the run: a finding with
+      # no outcome is said to have none and stays open.
+      - name: Answer each finding's thread
+        if: always() && steps.fix.conclusion != 'skipped' && steps.review.outputs.fix == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_RESOLVE_TOKEN: ${{ steps.resolve-token.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          {
-            echo "The review run looked at the ERROR findings and changed nothing:"
-            echo
-            cat "$RUNNER_TEMP/review-fix.md"
-          } > "$RUNNER_TEMP/declined.md"
-          gh pr comment "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/declined.md"
+          FINDINGS: ${{ steps.review.outputs.findings }}
+          RESULT: ${{ runner.temp }}/review-fix.md
+          FIX_URL: ${{ steps.open.outputs.url }}
+          DROPPED: ${{ steps.fix.outputs.dropped }}
+        run: python3 "${FLEET_DIR}/scripts/review.py" fix-settle
 
       - name: Record the fix
         if: always() && steps.fix.conclusion != 'skipped' && steps.review.outputs.fix == 'true'
@@ -299,7 +315,7 @@ jobs:
             exit 0
           fi
           gh pr comment "$PR_NUMBER" -R "$GITHUB_REPOSITORY" \
-            --body "The review of ${HEAD_SHA:0:7} did not finish, so it posted no findings: [the run](${RUN_URL}). It does not hold this promote."
+            --body "The review of ${HEAD_SHA:0:7} did not finish, so findings may be missing: [the run](${RUN_URL}). That does not hold this promote; an open thread does."
 
       - name: The review is over
         run: echo "The review of this head is over. Open threads, if any, hold the promote."

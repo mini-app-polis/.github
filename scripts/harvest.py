@@ -148,9 +148,17 @@ def resolved_threads(repo: str, number: int) -> dict[int, bool]:
 def points_from_pull_request(repo: str, number: int, owner_login: str) -> list[dict[str, Any]]:
     points: list[dict[str, Any]] = []
     resolved = resolved_threads(repo, number)
-    for c in gh_get(f"repos/{repo}/pulls/{number}/comments?per_page=100"):
+    comments = gh_get(f"repos/{repo}/pulls/{number}/comments?per_page=100")
+    # A finding the fix run accepted was turned down, so it is no point; its
+    # thread is resolved, which would otherwise read as the author agreeing.
+    accepted = {c.get("in_reply_to_id") for c in comments
+                if (c.get("user") or {}).get("login") == REVIEWER_LOGIN
+                and (c.get("body") or "").startswith("**ACCEPTED**")}
+    for c in comments:
         login = (c.get("user") or {}).get("login", "")
         body = c.get("body") or ""
+        if login == REVIEWER_LOGIN and (c.get("in_reply_to_id") or c["id"] in accepted):
+            continue
         if login == REVIEWER_LOGIN:
             points.append({"source": "review", "text": body, "url": c.get("html_url"),
                            "resolved": resolved.get(int(c["id"]))})
