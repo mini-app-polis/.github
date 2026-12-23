@@ -592,9 +592,10 @@ jobs:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
 
   # The pull request reviewer (review.yml): promote pull requests only; a
-  # promote's stages are skipped, so it starts at once. Nothing waits on the
-  # job; its findings are review threads, which hold the promote until
-  # resolved (the main ruleset requires conversation resolution).
+  # promote's stages are skipped, so it starts at once. No job waits on it;
+  # the main ruleset does. It requires the review's `finished` check, so the
+  # merge waits for the review, and resolved conversations, so its findings
+  # hold the promote until then. This job's name is part of the check's.
   review:
     needs: stages
     if: always() && github.event_name == 'pull_request'

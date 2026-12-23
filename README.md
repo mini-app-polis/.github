@@ -208,8 +208,8 @@ deploys nothing. The promote pull request from `dev` into `main` runs only
 `evaluate-pr`: its head commit is `dev`'s tip, whose push run ran the stages
 on that same commit, and that run's checks (and its `pipeline / tested`
 status) show in the pull request's checks beside it. The ruleset on `main`
-requires `required.yml`, not the pipeline's run, so no required check is
-lost; `terraform-infra` keeps its stages on the promote pull request, for
+requires `required.yml` and the review's `finished` check, both of which the
+promote runs, so no required check is lost; `terraform-infra` keeps its stages on the promote pull request, for
 the plan.
 
 #### Testing a tree once
@@ -2606,8 +2606,19 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   suggestion applied, a fix pushed, or turned down by resolving it (a reply
   saying why helps). WARN and INFO go in the review body's notes, with any
   suggested lines, and hold nothing. An empty suggestion is left out,
-  since as a suggestion block it would delete the lines. The job itself is
-  not a required check and continues on error.
+  since as a suggestion block it would delete the lines.
+- **A promote waits for its review.** infra's ruleset also requires the
+  check `pipeline / review / finished`, which reports once the review of the
+  promote's current head is over, so a promote cannot merge before its
+  findings are posted. It passes whatever came of the review: open threads
+  are what hold the promote. A review skipped by the free filter or a cap
+  says so in its comment, and one that failed or timed out is said on the
+  promote with a link to its run, so an outage never holds a merge. The
+  review job itself continues on error and is not the required check. On any
+  other pull request into `main` the check is skipped, which GitHub counts as
+  passed. The name comes from the job names in `pipeline.yml` and
+  `review.yml` and from the caller's job, `pipeline`: renaming one means
+  changing infra's `modules/pipeline-ruleset` with it.
 - **ERROR findings are fixed at once.** When the review posts an ERROR
   thread, the same job runs Claude Code on the promote's head with those
   findings (the `command` model of `REVIEW_MODELS`, under
