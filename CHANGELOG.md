@@ -1,3 +1,10 @@
+## [4.4.1](https://github.com/mini-app-polis/.github/compare/v4.4.0...v4.4.1) (2026-12-23)
+
+### Bug Fixes
+
+* **review:** address the review's findings on [#100](https://github.com/mini-app-polis/.github/issues/100) ([df1dcb4](https://github.com/mini-app-polis/.github/commit/df1dcb4e89410109dfcb2fbccd8840cc3cf8f542))
+* **review:** fix open threads an earlier run left unanswered ([bf54f7e](https://github.com/mini-app-polis/.github/commit/bf54f7e233bc16d1d89d0f5ac0154e2318dc1f6d))
+
 # [4.4.0](https://github.com/mini-app-polis/.github/compare/v4.3.0...v4.4.0) (2026-12-23)
 
 ### Features
