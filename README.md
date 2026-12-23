@@ -2581,6 +2581,15 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   when the lines are outside the diff, on the file, with the suggested lines
   as text. WARN and INFO findings, and any on a file the promote does not
   change, are listed in the review body.
+- **Every finding asks for something.** The `post_review` schema requires
+  each finding to say what it asks: `change` (the message names the change)
+  or `question` (one only the owner can answer), or `nothing`. The
+  instructions tell the model to settle a doubt from the files provided
+  before posting, and to leave out a finding that turns out to be wrong. A
+  finding that asks for nothing (no defect, acceptable as is, noted for
+  awareness, withdrawn) is not posted at any severity; the run log prints how
+  many were dropped, with their text. Severities stay each rule's own, and
+  there is no second call to filter.
 - **Incremental.** A new push is reviewed only from the last commit
   reviewed, which the API keeps; a head already reviewed is left alone.
 - **Capped and recorded.** Before the call it estimates the cost (four

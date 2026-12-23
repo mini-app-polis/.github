@@ -90,6 +90,9 @@ from typing import Any
 
 SEVERITIES = ("ERROR", "WARN", "INFO")
 
+#: What a finding may ask of the author. Only the first two are posted.
+ASKS = ("change", "question", "nothing")
+
 #: Characters per token, for the estimate made before the call.
 CHARS_PER_TOKEN = 4
 
@@ -423,8 +426,18 @@ REVIEW_TOOL = {
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "required": ["path", "line", "severity", "rule", "message"],
+                    "required": ["path", "line", "severity", "rule", "asks", "message"],
                     "properties": {
+                        "asks": {
+                            "type": "string",
+                            "enum": list(ASKS),
+                            "description": (
+                                "What the finding asks of the author: 'change' (the message names "
+                                "the change), 'question' (the message is a question only the owner "
+                                "can answer), or 'nothing' (no defect, acceptable as is, noted for "
+                                "awareness, withdrawn). A finding that asks for nothing is not posted."
+                            ),
+                        },
                         "path": {"type": "string"},
                         "line": {"type": "integer", "description": "Line in the new file."},
                         "start_line": {"type": "integer", "description": "First line, for a finding over several lines."},
@@ -443,6 +456,14 @@ INSTRUCTIONS = """You review one pull request against the coding standards below
 Report only real problems in the changed lines, each on the line it concerns,
 with the rule it rests on (a rule ID from the standards, or "general"). Do not
 restate what the code does as a finding.
+
+Every finding must ask for something: set asks to "change" and name the change
+in the message, or to "question" and ask what only the owner can answer. A
+finding that asks for neither (no defect, acceptable as is, no action needed,
+noted for awareness, withdrawn) is not posted at any severity: leave it out.
+Settle a doubt from the files provided before you post. When the files show a
+suspected problem is not one, leave the finding out; do not post it and then
+withdraw it in its own message.
 
 Each line of the diff is led by its line number in the new file: use those
 numbers for line and start_line. Give a suggestion for every finding whose fix
@@ -570,6 +591,16 @@ def count(findings: list[dict[str, Any]]) -> dict[str, int]:
         if key in out:
             out[key] += 1
     return out
+
+
+def askers(findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The findings that ask for a change or a decision, and the rest.
+
+    A finding is kept only when it says it asks for a change or a question;
+    one that asks for nothing, or does not say, is dropped, and the caller
+    logs it."""
+    kept = [f for f in findings if f.get("asks") in ("change", "question")]
+    return kept, [f for f in findings if f not in kept]
 
 
 #: The severities posted as review threads. With the main ruleset requiring
@@ -857,6 +888,11 @@ def run() -> int:
         skipped(f"the model call failed: {exc}")
         return 1
     cost = usage_cost(response.get("usage") or {}, price)
+    review["findings"], dropped = askers(review.get("findings") or [])
+    if dropped:
+        print(f"Dropped {len(dropped)} finding(s) that ask for no change or decision:")
+        for f in dropped:
+            print(f"  {f.get('path')}:{f.get('line')} {f.get('severity')} {f.get('rule')}: {f.get('message', '')}")
 
     allowed = {s.strip().upper() for s in env("REVIEW_SEVERITIES", ",".join(SEVERITIES)).split(",") if s.strip()}
     lines = {f["filename"]: right_lines(f.get("patch") or "") for f in pr_files}
