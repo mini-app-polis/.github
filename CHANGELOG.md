@@ -1,3 +1,9 @@
+# [4.4.0](https://github.com/mini-app-polis/.github/compare/v4.3.0...v4.4.0) (2026-12-23)
+
+### Features
+
+* **review:** answer every finding in the review run and hold the promote on open ones ([bd87bb0](https://github.com/mini-app-polis/.github/commit/bd87bb037d135f2938421c57a8f74c794b55cbba))
+
 # [4.3.0](https://github.com/mini-app-polis/.github/compare/v4.2.0...v4.3.0) (2026-12-23)
 
 ### Bug Fixes
