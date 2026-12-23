@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
-"""Review one repository's existing code against its goal.
+"""Review repositories' existing code against their goals.
 
-codebase-review.yml runs this by hand (ecosystem-standards ADR-0021):
+codebase-review.yml runs this monthly, and by hand (ecosystem-standards
+ADR-0021):
+
+  choose [REPOSITORY]
+      Names the repositories a run reviews, for the workflow to go through
+      one after another. The one given, or without one the month's: up to
+      REVIEW_CODEBASE_REPOSITORIES_MONTHLY active repositories, those never
+      reviewed first and then the one reviewed longest ago, passing over any
+      whose last review has no outcome recorded yet. It keeps no list of its
+      own: the order is the API's records and the outcomes are
+      ecosystem-standards' codebase-reviews/.
 
   run REPOSITORY [--live]
       Without --live, the dry-run: the repository's size, what a review of it
@@ -32,8 +42,11 @@ printed.
 
 It works in --work, which holds the repository in code/ and
 ecosystem-standards in standards/, with the catalog as JSON in
-ecosystem.json. Everything that sets what a review costs or keeps comes from
-the organization's variables, which Doppler syncs:
+ecosystem.json, and in shared/ the repositories this one is deployed by and
+built on, for the sessions to look things up in.
+
+Everything that sets what a review costs or keeps comes from the
+organization's variables, which Doppler syncs:
 
   REVIEW_MODELS                       {"codebase": model}
   REVIEW_MODEL_PRICES                 {model: {"input", "output",
@@ -42,6 +55,7 @@ the organization's variables, which Doppler syncs:
   REVIEW_BUDGET_CODEBASE_MONTHLY_USD  the cap on the month's codebase reviews
   REVIEW_CODEBASE_MAX_FINDINGS        the most findings a task holds
   REVIEW_CODEBASE_MAX_IMPROVEMENTS    the most improvements a task holds
+  REVIEW_CODEBASE_REPOSITORIES_MONTHLY  how many repositories a month reviews
 
 Standard library only, so it runs on a bare runner.
 """
@@ -72,6 +86,7 @@ from review import (  # noqa: E402
     env,
     env_float,
     http,
+    set_output,
     usage_cost,
 )
 
@@ -124,6 +139,9 @@ KINDS = ("finding", "improvement")
 #: The task's source, on the board and in its key.
 SOURCE = "codebase-review"
 
+#: The share of words two titles must have in common to be the same result's.
+SAME_TITLE = 0.6
+
 #: The longest a result's text may be, so a full task fits on the board.
 MAX_TITLE = 160
 MAX_DETAIL = 1_400
@@ -157,6 +175,11 @@ people using something, say you cannot tell instead of guessing.
   look, not a result by itself. standards/docs/decisions/ holds the decisions
   behind this ecosystem: where one departs from a practice on purpose, check
   only whether its reason still holds.
+- shared/ holds other repositories this one depends on: the infrastructure
+  that deploys and schedules it, and the shared library it calls. They are not
+  under review. Before you write down that something is missing, never runs or
+  is not handled, look there for it. What lives in a repository you cannot
+  see, leave out.
 - previous.md, when it exists, lists earlier reviews' results and what became
   of them. Do not raise again what is there, unless it was turned down for a
   reason that no longer holds, and then say what changed.
@@ -201,8 +224,11 @@ every one of them against the code yourself, and keep only what holds up.
   against each other.
 - Then take them one at a time, the most important first. Open the code the
   result names and whatever could prove it wrong: a caller that already
-  handles it, a test, a setting, a decision in standards/docs/decisions/. A
+  handles it, a test, a setting, a decision in standards/docs/decisions/, or
+  in shared/, the infrastructure that schedules it and the library it calls. A
   result holds only when the code shows it.
+- A result that is true and needs nothing done (harmless, already planned,
+  accepted as it is) asks for no change. Say so, and it is left out.
 - Two results about the same thing: keep the better one and drop the other.
 - previous.md, when it exists, lists earlier reviews' results and what became
   of them. Drop a result that only repeats one of those.
@@ -215,9 +241,13 @@ As soon as you have decided one, write notes/verdicts/ under the same file
 name (notes/verdicts/001.json), because the session may end before you
 finish:
 
-{{"holds": true, "importance": 80, "title": "...", "detail": "..."}}
+{{"of": "...", "holds": true, "change": true, "importance": 80,
+ "title": "...", "detail": "..."}}
 
+- of: the title in the file you are deciding, copied exactly. A verdict whose
+  "of" is another result's title is thrown away.
 - holds: whether the code shows it.
+- change: whether something should be done about it.
 - importance: 1 to 100, how much it matters to the goal against the others.
 - title and detail: only when the original needs correcting, the title under
   {title} characters and the detail under {detail}.
@@ -357,6 +387,11 @@ class ReviewApi(Api):
     def reviews(self, scope: str) -> list[dict[str, Any]]:
         return http("GET", f"{self.base}/v1/reviews/codebase/{scope}?limit=20",
                     headers=self.headers)["data"]
+
+    def last_reviews(self) -> dict[str, int]:
+        """Each scope's latest review, the one longest ago first."""
+        data = http("GET", f"{self.base}/v1/reviews/codebase", headers=self.headers)["data"]
+        return {r["scope"]: int(r["review_id"]) for r in data}
 
     def record_review(self, run: dict[str, Any]) -> int:
         return int(http("POST", f"{self.base}/v1/reviews/runs",
@@ -508,7 +543,7 @@ def run_session(work: Path, folder: str, prompt: str, settings: Settings, budget
 class Kept:
     results: list[dict[str, Any]]  # findings, then improvements, as recorded
     found: int = 0
-    dropped: int = 0  # the second look found they do not hold up
+    dropped: int = 0  # did not hold up on the second look, or ask for no change
     unchecked: int = 0  # the second look did not reach them
     over: int = 0  # held up, and were past the limits
 
@@ -532,6 +567,12 @@ def clip(text: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def same_title(one: Any, other: Any) -> bool:
+    """Whether two titles are the same result's, allowing for small slips."""
+    mine, theirs = (set(re.findall(r"[a-z0-9]+", str(t or "").lower())) for t in (one, other))
+    return bool(mine and theirs) and len(mine & theirs) / len(mine | theirs) >= SAME_TITLE
+
+
 def importance(note: dict[str, Any]) -> float:
     value = note.get("importance")
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
@@ -542,17 +583,21 @@ def keep(results: dict[str, dict[str, Any]], verdicts: dict[str, dict[str, Any]]
     """The most important results that held up, findings first.
 
     Ranked over everything found, then cut: a result nobody checked is not
-    reported as if it had been."""
+    reported as if it had been. Nor is one whose verdict names another
+    result: that verdict was written under the wrong file name, and neither
+    its decision nor its correction is this result's."""
     kept = Kept(results=[], found=len(results))
     held: dict[str, list[tuple[float, float, dict[str, Any]]]] = {kind: [] for kind in KINDS}
     for name, result in results.items():
         verdict = verdicts.get(name)
-        if verdict is None or not isinstance(verdict.get("holds"), bool):
+        if (verdict is None or not isinstance(verdict.get("holds"), bool)
+                or not same_title(verdict.get("of"), result.get("title"))):
             kept.unchecked += 1
             continue
         title = " ".join(clip(verdict.get("title") or result.get("title"), MAX_TITLE).split())
         detail = clip(verdict.get("detail") or result.get("detail"), MAX_DETAIL)
-        if not verdict["holds"] or result.get("kind") not in KINDS or not title or not detail:
+        if (not verdict["holds"] or verdict.get("change") is False
+                or result.get("kind") not in KINDS or not title or not detail):
             kept.dropped += 1
             continue
         lens = result.get("lens")
@@ -608,7 +653,7 @@ def left_out(kept: Kept) -> str:
     if kept.over:
         parts.append(f"{kept.over} held up and mattered less than these.")
     if kept.dropped:
-        parts.append(f"{kept.dropped} did not hold up on a second look.")
+        parts.append(f"{kept.dropped} did not hold up on a second look, or needed nothing done.")
     if kept.unchecked:
         parts.append(f"{kept.unchecked} the second look did not reach.")
     return " ".join(parts)
@@ -656,6 +701,58 @@ def task_request(name: str, commit: str, review_id: int, results: list[dict[str,
 
 
 # ── run ───────────────────────────────────────────────────────────────────
+
+
+# ── the month's repositories ──────────────────────────────────────────────
+
+
+def worked_through(outcomes: Path, name: str, review_id: int) -> bool:
+    """Whether a session recorded what became of a review: its heading is in
+    the repository's file."""
+    path = outcomes / f"{name}.md"
+    return path.is_file() and bool(re.search(rf"^## Review {review_id}\b", path.read_text(), re.MULTILINE))
+
+
+def month_of(catalog: dict[str, Any], last: dict[str, int], outcomes: Path,
+             limit: int) -> tuple[list[str], list[str]]:
+    """The repositories to review this month, and those passed over.
+
+    ``last`` is each scope's latest review, the longest ago first. Only
+    repositories ahead of the last one chosen are named as passed over."""
+    active = [s["id"] for s in catalog.get("services") or []
+              if s.get("status") == "active" and s.get("goal") and s.get("working_when")]
+    order = [n for n in active if n not in last] + [n for n in last if n in active]
+    chosen: list[str] = []
+    passed: list[str] = []
+    for name in order:
+        if len(chosen) >= limit:
+            break
+        if name in last and not worked_through(outcomes, name, last[name]):
+            passed.append(name)
+        else:
+            chosen.append(name)
+    return chosen, passed
+
+
+def choose(args: argparse.Namespace) -> int:
+    """Print the run's repositories, and give them to the workflow."""
+    work = Path(args.work).resolve()
+    catalog = json.loads((work / "ecosystem.json").read_text())
+    if args.repository:
+        service_of(catalog, args.repository)
+        chosen = [args.repository]
+    else:
+        if not env("API_KEY"):
+            raise Failure("no reviewer API key (REVIEWER_API_KEY)")
+        api = ReviewApi(env("API_URL", "https://api.kaianolevine.com"), env("API_KEY"))
+        limit = int(env_float("REVIEW_CODEBASE_REPOSITORIES_MONTHLY"))
+        chosen, passed = month_of(catalog, quietly("Reading the last reviews", api.last_reviews),
+                                  work / "standards" / "codebase-reviews", limit)
+        print(f"This month, up to {limit}: {', '.join(chosen) or 'none'}.\n")
+        if passed:
+            print(f"Passed over, since their last review has no outcome recorded yet: {', '.join(passed)}.\n")
+    set_output(repositories=json.dumps(chosen))
+    return 0
 
 
 def file_newest(args: argparse.Namespace) -> int:
@@ -761,11 +858,14 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("repository")
     one.add_argument("--work", required=True)
     one.add_argument("--live", action="store_true")
+    pick = sub.add_parser("choose", help="name the repositories a run reviews")
+    pick.add_argument("repository", nargs="?", default="")
+    pick.add_argument("--work", required=True)
     again = sub.add_parser("file", help="file the newest recorded review's task")
     again.add_argument("repository")
     args = parser.parse_args(argv)
     try:
-        return run(args) if args.command == "run" else file_newest(args)
+        return {"run": run, "choose": choose, "file": file_newest}[args.command](args)
     except Failure as exc:
         print(f"::error::{exc}")
     except Exception as exc:  # noqa: BLE001 - its text could hold a result

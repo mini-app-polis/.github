@@ -1,13 +1,17 @@
-# The codebase review (ecosystem-standards ADR-0021): one repository's
-# existing code, reviewed against the goal ecosystem.yaml gives it. By hand
-# only.
+# The codebase review (ecosystem-standards ADR-0021): repositories' existing
+# code, each reviewed against the goal ecosystem.yaml gives it. Monthly, the
+# ones reviewed longest ago, one after another; and by hand, one repository
+# or, with none named, the ones the month would take.
 #
-# A run is a dry-run unless `live` is set: the repository's size, the
+# The monthly run is live. A run by hand is a dry-run unless `live` is set: the repository's size, the
 # estimated cost and whether a review could start, with no model call and
-# nothing written. A live run looks through the repository, checks what it
+# nothing written. A live run looks through each repository, checks what it
 # found with a fresh context, keeps the most important up to the limits,
 # records them with the cost through the API, and files one task for a
 # working session. It changes no code and opens no pull request or Issue.
+# Each review reads the month's spend before it starts, so the budget ends a
+# month; a repository it did not reach is still the longest unreviewed, and
+# goes first the next month.
 #
 # A re-run never reviews, since it would pay again. A run that recorded its
 # review and could not file the task is finished with `file-only`.
@@ -19,23 +23,26 @@
 # Reads: secrets REVIEWER_API_KEY, REVIEWER_ANTHROPIC_API_KEY; variables
 # REVIEW_MODELS ("codebase"), REVIEW_MODEL_PRICES,
 # REVIEW_BUDGET_PER_CODEBASE_USD, REVIEW_BUDGET_CODEBASE_MONTHLY_USD,
-# REVIEW_CODEBASE_MAX_FINDINGS, REVIEW_CODEBASE_MAX_IMPROVEMENTS.
+# REVIEW_CODEBASE_MAX_FINDINGS, REVIEW_CODEBASE_MAX_IMPROVEMENTS,
+# REVIEW_CODEBASE_REPOSITORIES_MONTHLY.
 
 name: codebase-review
 
 on:
+  schedule:
+    - cron: "23 15 3 * *"
   workflow_dispatch:
     inputs:
       repository:
-        description: "The repository to review, by its name in ecosystem.yaml."
+        description: "The repository to review, by its name in ecosystem.yaml. Empty: the ones the month would take."
         type: string
-        required: true
+        default: ""
       live:
-        description: "Review it and file the task. Off: the dry-run, no model call and nothing written."
+        description: "Review and file the tasks. Off: the dry-run, no model call and nothing written."
         type: boolean
         default: false
       file-only:
-        description: "Only file the task of its newest recorded review, when the run that made it could not. No model call."
+        description: "Only file the task of the named repository's newest recorded review, when the run that made it could not. No model call."
         type: boolean
         default: false
 
@@ -51,7 +58,56 @@ env:
   STANDARDS_REPO: ecosystem-standards
 
 jobs:
+  choose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      repositories: ${{ steps.choose.outputs.repositories }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the catalog and the outcomes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ORG }}/${{ env.STANDARDS_REPO }}
+          ref: dev
+          path: review/standards
+          persist-credentials: false
+
+      - name: Read the catalog
+        run: yq -o=json '.' review/standards/ecosystem.yaml > review/ecosystem.json
+
+      - name: Choose
+        id: choose
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          FILE_ONLY: ${{ inputs.file-only }}
+          API_KEY: ${{ secrets.REVIEWER_API_KEY }}
+          REVIEW_CODEBASE_REPOSITORIES_MONTHLY: ${{ vars.REVIEW_CODEBASE_REPOSITORIES_MONTHLY }}
+        run: |
+          set -euo pipefail
+          if [ "$FILE_ONLY" = "true" ] && [ -z "$REPOSITORY" ]; then
+            echo "::error::file-only needs a repository"
+            exit 1
+          fi
+          python3 scripts/codebase_review.py choose "$REPOSITORY" --work review \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
   review:
+    name: review ${{ matrix.repository }}
+    needs: choose
+    if: needs.choose.outputs.repositories != '[]'
+    strategy:
+      # One after another, so each reads what the ones before it spent; and
+      # one that fails does not take the rest with it.
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        repository: ${{ fromJSON(needs.choose.outputs.repositories) }}
     runs-on: ubuntu-latest
     # Two sessions of up to an hour each, and room around them.
     timeout-minutes: 140
@@ -65,7 +121,7 @@ jobs:
       - name: Check out the repository under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ env.ORG }}/${{ inputs.repository }}
+          repository: ${{ env.ORG }}/${{ matrix.repository }}
           ref: dev
           path: review/code
           persist-credentials: false
@@ -78,22 +134,42 @@ jobs:
           path: review/standards
           persist-credentials: false
 
+      # What the review looks things up in and does not review: what deploys
+      # and schedules the repository, and the library it is built on.
+      - name: Check out the infrastructure
+        if: github.event_name == 'schedule' || (inputs.live && !inputs.file-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ORG }}/infra
+          ref: dev
+          path: review/shared/infra
+          persist-credentials: false
+
+      - name: Check out the shared library
+        if: github.event_name == 'schedule' || (inputs.live && !inputs.file-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ORG }}/common-python-utils
+          ref: dev
+          path: review/shared/common-python-utils
+          persist-credentials: false
+
       - name: Read the catalog
         run: yq -o=json '.' review/standards/ecosystem.yaml > review/ecosystem.json
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: inputs.live && !inputs.file-only
+        if: github.event_name == 'schedule' || (inputs.live && !inputs.file-only)
         with:
           node-version: "22"
 
       - name: Install Claude Code
-        if: inputs.live && !inputs.file-only
+        if: github.event_name == 'schedule' || (inputs.live && !inputs.file-only)
         run: npm install -g "@anthropic-ai/claude-code@2.1.296"
 
       - name: Review
         env:
-          REPOSITORY: ${{ inputs.repository }}
-          LIVE: ${{ inputs.live }}
+          REPOSITORY: ${{ matrix.repository }}
+          LIVE: ${{ github.event_name == 'schedule' || inputs.live }}
           FILE_ONLY: ${{ inputs.file-only }}
           API_KEY: ${{ secrets.REVIEWER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}

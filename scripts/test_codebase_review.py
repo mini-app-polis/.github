@@ -77,6 +77,8 @@ class Fake:
         if url.endswith("/openapi.json"):
             return {"components": {"schemas": {"TaskCreateRequest": {
                 "properties": {"source": {"enum": self.sources}}}}}}
+        if url.endswith("/reviews/codebase"):
+            return {"data": []}
         if "/reviews/codebase/" in url:
             return {"data": self.reviews}
         return {"data": {"id": 12}}
@@ -89,6 +91,8 @@ class Fake:
         folder = self.work / "notes" / ("results" if first else "verdicts")
         for n, note in enumerate(self.results if first else self.verdicts, 1):
             if note is not None:
+                if not first:
+                    note = {"of": self.results[n - 1]["title"], **note}
                 (folder / f"{n:03}.json").write_text(json.dumps(note))
         end = self.look_end if first else {"subtype": "success", "total_cost_usd": 1.5}
         for event in (
@@ -129,7 +133,11 @@ class CodebaseReview(unittest.TestCase):
               mock.patch.object(cr, "http", fake.http), mock.patch("review.http", fake.http),
               mock.patch.object(cr.subprocess, "run", fake.run),
               mock.patch.object(cr.time, "sleep"), redirect_stdout(out)):
-            code = cr.main(list(args) if args[0] == "file" else ["run", *args, "--work", str(self.work)])
+            if args[0] == "file":
+                code = cr.main(list(args))
+            else:
+                verb = [] if args[0] == "choose" else ["run"]
+                code = cr.main([*verb, *args, "--work", str(self.work)])
         self.assertNotIn(SECRET, out.getvalue())
         return code, out.getvalue(), fake
 
@@ -309,12 +317,56 @@ class CodebaseReview(unittest.TestCase):
         self.assertIn("previous.md", cr.LOOK)
         self.assertIn("previous.md", cr.CHECK)
 
+    # ── the month's repositories ──
+
+    def month(self, last: dict[str, int], outcomes: dict[str, str], limit: int):
+        folder = self.work / "standards/codebase-reviews"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in outcomes.items():
+            (folder / f"{name}.md").write_text(text)
+        services = [{"id": n, "status": "active", "goal": "g", "working_when": "w"} for n in "abcd"]
+        catalog = {"services": [*services, {"id": "old", "status": "archived"}, {"id": "aimless", "status": "active"}]}
+        return cr.month_of(catalog, last, folder, limit)
+
+    def test_the_month_takes_the_never_reviewed_then_the_longest_ago(self) -> None:
+        done = {n: f"# {n}\n\n## Review {i}\n" for n, i in (("c", 5), ("a", 9))}
+        self.assertEqual(self.month({"old": 1, "c": 5, "a": 9, "ecosystem": 10}, done, 3), (["b", "d", "c"], []))
+
+    def test_one_whose_last_review_has_no_outcome_is_passed_over_and_takes_no_place(self) -> None:
+        last = {"c": 5, "a": 9, "b": 12, "d": 13}
+        done = {"c": "## Review 4\n## Review 55\n", "a": "## Review 9\n", "b": "## Review 12\n"}
+        self.assertEqual(self.month(last, done, 2), (["a", "b"], ["c"]))
+
+    def test_the_choice_goes_to_the_workflow_and_a_limit_of_none_takes_none(self) -> None:
+        output = self.work / "output"
+        for limit, chosen in (("4", ["watcher"]), ("", [])):
+            fake = Fake(self.work, [], [])
+            output.write_text("")
+            code, out, _ = self.go("choose", fake=fake, environ={
+                "REVIEW_CODEBASE_REPOSITORIES_MONTHLY": limit, "GITHUB_OUTPUT": str(output)})
+            self.assertEqual((code, fake.sessions), (0, []))
+            self.assertEqual(json.loads(output.read_text().partition("=")[2]), chosen)
+            self.assertIn("This month", out)
+
+    def test_a_named_repository_is_checked_and_asks_the_api_nothing(self) -> None:
+        output = self.work / "output"
+        code, _, fake = self.go("choose", "watcher", environ={"GITHUB_OUTPUT": str(output)})
+        self.assertEqual((code, fake.calls), (0, []))
+        self.assertEqual(json.loads(output.read_text().partition("=")[2]), ["watcher"])
+        self.assertEqual(self.go("choose", "old")[0], 1)
+
     # ── what is kept ──
+
+    @staticmethod
+    def keep(results: dict, verdicts: dict, *limits: int) -> cr.Kept:
+        """keep(), each verdict naming its own result unless it says otherwise."""
+        named = {n: {"of": results[n]["title"], **v} for n, v in verdicts.items()}
+        return cr.keep(results, named, *limits)
 
     def test_the_most_important_are_kept_not_the_first(self) -> None:
         results = {f"{n}.json": result(importance=99 - n) for n in range(5)}
         verdicts = {f"{n}.json": {"holds": True, "importance": n} for n in range(5)}
-        kept = cr.keep(results, verdicts, 2, 1)
+        kept = self.keep(results, verdicts, 2, 1)
         # By the second look's weighing, over everything found.
         self.assertEqual([r["title"][-2:] for r in kept.results], ["95", "96"])
         self.assertEqual(kept.over, 3)
@@ -322,14 +374,28 @@ class CodebaseReview(unittest.TestCase):
     def test_what_does_not_hold_up_or_was_not_checked_is_left_out_and_counted(self) -> None:
         results = {"1.json": result(), "2.json": result(), "3.json": result(), "4.json": result("praise")}
         verdicts = {"1.json": {"holds": True}, "2.json": {"holds": False}, "4.json": {"holds": True}}
-        kept = cr.keep(results, verdicts, 10, 3)
+        kept = self.keep(results, verdicts, 10, 3)
         self.assertEqual((len(kept.results), kept.dropped, kept.unchecked), (1, 2, 1))
         said = cr.left_out(kept)
         self.assertIn("4 found, 1 listed", said)
         self.assertIn("1 the second look did not reach", said)
 
+    def test_a_verdict_that_names_another_result_is_not_used(self) -> None:
+        results = {"1.json": result(title="Every sweep lists Drive three times"),
+                   "2.json": result(title="Migration tools ship in the package")}
+        verdicts = {"1.json": {"holds": True, "of": "Migration tools ship in the package", "detail": "Wrong"},
+                    "2.json": {"holds": True, "of": "Migration tools ship in the package."}}
+        kept = self.keep(results, verdicts, 5, 5)
+        self.assertEqual([r["title"] for r in kept.results], ["Migration tools ship in the package"])
+        self.assertEqual(kept.unchecked, 1)
+
+    def test_a_true_result_that_needs_nothing_done_is_left_out(self) -> None:
+        kept = self.keep({"1.json": result(), "2.json": result()},
+                         {"1.json": {"holds": True, "change": False}, "2.json": {"holds": True, "change": True}}, 5, 5)
+        self.assertEqual((len(kept.results), kept.dropped), (1, 1))
+
     def test_a_correction_replaces_the_text_and_long_text_is_cut(self) -> None:
-        kept = cr.keep({"1.json": result(detail="d" * 9000, path="code/src/b.py", line="x")},
+        kept = self.keep({"1.json": result(detail="d" * 9000, path="code/src/b.py", line="x")},
                        {"1.json": {"holds": True, "title": "Corrected"}}, 1, 1)
         only = kept.results[0]
         self.assertEqual((only["title"], only["path"], len(only["detail"])),
