@@ -1,3 +1,9 @@
+# [4.2.0](https://github.com/mini-app-polis/.github/compare/v4.1.2...v4.2.0) (2026-12-23)
+
+### Features
+
+* **review:** post only findings that ask for a change or a decision ([925d4f3](https://github.com/mini-app-polis/.github/commit/925d4f38320d6fc680e2527658814329a1ef4d9f))
+
 ## [4.1.2](https://github.com/mini-app-polis/.github/compare/v4.1.1...v4.1.2) (2026-12-21)
 
 ### Bug Fixes
