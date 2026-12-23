@@ -1,0 +1,103 @@
+# The codebase review (ecosystem-standards ADR-0021): one repository's
+# existing code, reviewed against the goal ecosystem.yaml gives it. By hand
+# only.
+#
+# A run is a dry-run unless `live` is set: the repository's size, the
+# estimated cost and whether a review could start, with no model call and
+# nothing written. A live run looks through the repository, checks what it
+# found with a fresh context, keeps the most important up to the limits,
+# records them with the cost through the API, and files one task for a
+# working session. It changes no code and opens no pull request or Issue.
+#
+# This log is public and the results are not. scripts/codebase_review.py
+# prints counts and costs only, and this workflow uploads no artifact; keep
+# both that way.
+#
+# Reads: secrets REVIEWER_API_KEY, REVIEWER_ANTHROPIC_API_KEY; variables
+# REVIEW_MODELS ("codebase"), REVIEW_MODEL_PRICES,
+# REVIEW_BUDGET_PER_CODEBASE_USD, REVIEW_BUDGET_CODEBASE_MONTHLY_USD,
+# REVIEW_CODEBASE_MAX_FINDINGS, REVIEW_CODEBASE_MAX_IMPROVEMENTS.
+
+name: codebase-review
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "The repository to review, by its name in ecosystem.yaml."
+        type: string
+        required: true
+      live:
+        description: "Review it and file the task. Off: the dry-run, no model call and nothing written."
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One at a time, so two runs cannot both start on the month's last review.
+concurrency:
+  group: codebase-review
+  cancel-in-progress: false
+
+env:
+  ORG: mini-app-polis
+  STANDARDS_REPO: ecosystem-standards
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    # Two sessions of up to an hour each, and room around them.
+    timeout-minutes: 140
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the repository under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ORG }}/${{ inputs.repository }}
+          ref: dev
+          path: review/code
+          persist-credentials: false
+
+      - name: Check out the goals, decisions and earlier outcomes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ORG }}/${{ env.STANDARDS_REPO }}
+          ref: dev
+          path: review/standards
+          persist-credentials: false
+
+      - name: Read the catalog
+        run: yq -o=json '.' review/standards/ecosystem.yaml > review/ecosystem.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.live
+        with:
+          node-version: "22"
+
+      - name: Install Claude Code
+        if: inputs.live
+        run: npm install -g "@anthropic-ai/claude-code@2.1.296"
+
+      - name: Review
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          LIVE: ${{ inputs.live }}
+          API_KEY: ${{ secrets.REVIEWER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.REVIEWER_ANTHROPIC_API_KEY }}
+          REVIEW_MODELS: ${{ vars.REVIEW_MODELS }}
+          REVIEW_MODEL_PRICES: ${{ vars.REVIEW_MODEL_PRICES }}
+          REVIEW_BUDGET_PER_CODEBASE_USD: ${{ vars.REVIEW_BUDGET_PER_CODEBASE_USD }}
+          REVIEW_BUDGET_CODEBASE_MONTHLY_USD: ${{ vars.REVIEW_BUDGET_CODEBASE_MONTHLY_USD }}
+          REVIEW_CODEBASE_MAX_FINDINGS: ${{ vars.REVIEW_CODEBASE_MAX_FINDINGS }}
+          REVIEW_CODEBASE_MAX_IMPROVEMENTS: ${{ vars.REVIEW_CODEBASE_MAX_IMPROVEMENTS }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$LIVE" = "true" ]; then args+=(--live); fi
+          python3 scripts/codebase_review.py run "$REPOSITORY" --work review "${args[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
