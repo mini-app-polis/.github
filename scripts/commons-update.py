@@ -373,7 +373,7 @@ def cmd_bump(args: argparse.Namespace) -> int:
                 # release, and uv trusts that page for its cache lifetime. A
                 # stale page reads as the pin conflicting with the declared
                 # range when the dependency has extras, which looks like a
-                # real block and is not retried.
+                # real block.
                 proc = uv(
                     ["lock", "--upgrade-package", pin, "--refresh-package", package],
                     repo,
@@ -386,10 +386,12 @@ def cmd_bump(args: argparse.Namespace) -> int:
                 ) or not uv_serves(pin, package, repo)
                 # The index was confirmed before this job started, but each
                 # runner reaches PyPI's CDN on its own; give a stale edge a
-                # moment. Any other resolution failure will not improve.
-                if not unserved or attempt == args.attempts:
+                # moment. Every failure is tried again, one that reads as a
+                # range conflict too: an edge that catches up between the
+                # re-lock and uv_serves looks the same.
+                if attempt == args.attempts:
                     break
-                print(f"uv sees no {pin} yet (attempt {attempt}); retrying.")
+                print(f"{pin} did not resolve (attempt {attempt}); retrying.")
                 time.sleep(args.retry_wait)
 
             if proc.returncode != 0 and unserved:
