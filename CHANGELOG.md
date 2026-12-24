@@ -1,3 +1,9 @@
+## [4.7.2](https://github.com/mini-app-polis/.github/compare/v4.7.1...v4.7.2) (2026-12-24)
+
+### Bug Fixes
+
+* **commons-update:** retry a re-lock that reads as a range conflict ([b449c8e](https://github.com/mini-app-polis/.github/commit/b449c8e8ed8c944042e5188778ad8e148e193efb))
+
 ## [4.7.1](https://github.com/mini-app-polis/.github/compare/v4.7.0...v4.7.1) (2026-12-24)
 
 ### Bug Fixes
