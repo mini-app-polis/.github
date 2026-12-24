@@ -60,6 +60,18 @@ if PYTEST_ARGS="${args}" python3 "${tool}" check 3 lists > /dev/null 2>&1; then 
 rm lists/shard-2.txt
 if PYTEST_ARGS="${args}" python3 "${tool}" check 3 lists > /dev/null 2>&1; then fail "check accepted a missing list"; else pass "check refuses a shard with no list"; fi
 
+# Attempt 1 ran every shard and shard 1 failed; attempts 2 and 10 re-ran it.
+# Shard 11's result must not be taken for shard 1's.
+result() { mkdir -p "artifacts/integration-shard-$1-$2"; echo "$3" > "artifacts/integration-shard-$1-$2/shard-$2.txt"; touch "artifacts/integration-shard-$1-$2/coverage-shard-$2-1.data"; }
+result 1 0 first; result 1 1 stale; result 2 1 older; result 10 1 newest; result 11 11 other
+touch artifacts/integration-shard-1-1/coverage-shard-1-2.data
+python3 "${tool}" newest 3 artifacts gathered > /dev/null
+[ "$(cat gathered/shard-0.txt)" = first ] && pass "a shard that passed in an earlier attempt is kept" || fail "shard 0's earlier result was not taken"
+[ "$(cat gathered/shard-1.txt)" = newest ] && pass "a re-run shard's newest attempt is used" || fail "shard 1: $(cat gathered/shard-1.txt)"
+[ ! -e gathered/coverage-shard-1-2.data ] && pass "no file of an older attempt is mixed in" || fail "a stale coverage file was taken"
+[ ! -e gathered/shard-2.txt ] && [ ! -e gathered/shard-11.txt ] && pass "a shard with no result in any attempt stays missing" || fail "a missing shard was given a result"
+python3 "${tool}" newest 2 no-such-directory empty > /dev/null && [ -z "$(ls empty)" ] && pass "no artifacts at all: nothing gathered" || fail "no artifacts at all"
+
 out="$(split "${args}" 7 8)"
 [ -z "${out}" ] && pass "a shard with no test file runs nothing" || fail "an empty shard: ${out}"
 if split "${args}" 3 3 > /dev/null 2>&1; then fail "shard 3 of 3 accepted"; else pass "a shard index past the count is refused"; fi

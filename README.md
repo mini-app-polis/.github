@@ -435,6 +435,10 @@ Postgres service container of its own, so the suites' row locks and their
   shards' coverage, and holds it to the repository's floor once: its
   `[tool.coverage.report] fail_under`, or the `--cov-fail-under` its
   arguments name.
+- **"Re-run failed jobs" works.** GitHub re-runs only the shards that
+  failed. The `integration` job takes each shard's newest result from any
+  attempt of the run, so the shards that passed before still count. Results
+  are kept for one day; after that, re-run all jobs.
 - **Extra checks beside the shards.** `integration-commands` run as their
   own `integration-checks` job beside the shards, with the synced
   environment, uv, its own Postgres service container, Node and the system

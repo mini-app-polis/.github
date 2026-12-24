@@ -13,6 +13,9 @@ shard. Test files are the ones pytest collects: pyproject's
     shard.py split INDEX COUNT   print this shard's pytest arguments
     shard.py check COUNT DIR     every test file is in exactly one of the
                                  shard lists in DIR (shard-<i>.txt)
+    shard.py newest COUNT DIR OUT
+                                 copy each shard's newest result to OUT, from
+                                 DIR's integration-shard-<attempt>-<i>
     shard.py fail-under          the floor --cov-fail-under sets, or nothing
 
 The arguments are read from PYTEST_ARGS, as the stage passes them to
@@ -24,6 +27,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import shlex
+import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -89,6 +93,17 @@ def fail_under(rest: list[str]) -> str:
     return floor
 
 
+def newest(directory: Path, index: int) -> Path | None:
+    """The shard's result from its highest run attempt, if it left any."""
+    prefix, suffix = "integration-shard-", f"-{index}"
+    attempts = {}
+    for path in directory.glob(f"{prefix}*{suffix}"):
+        attempt = path.name[len(prefix) : -len(suffix)]
+        if path.is_dir() and attempt.isdecimal():
+            attempts[int(attempt)] = path
+    return attempts[max(attempts)] if attempts else None
+
+
 def main(argv: list[str]) -> int:
     files, rest = parse(os.environ.get("PYTEST_ARGS", ""))
     command = argv[1] if len(argv) > 1 else ""
@@ -125,6 +140,17 @@ def main(argv: list[str]) -> int:
         if twice or missing or extra:
             return 1
         print(f"{len(files)} test files, each in exactly one of {count} shards")
+        return 0
+    if command == "newest":
+        count, directory, out = int(argv[2]), Path(argv[3]), Path(argv[4])
+        out.mkdir(parents=True, exist_ok=True)
+        for i in range(count):
+            result = newest(directory, i)
+            if result is None:
+                print(f"shard {i}: no result in any attempt")
+                continue
+            shutil.copytree(result, out, dirs_exist_ok=True)
+            print(f"shard {i}: {result.name}")
         return 0
     if command == "fail-under":
         print(fail_under(rest))

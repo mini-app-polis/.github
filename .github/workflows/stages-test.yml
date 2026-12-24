@@ -1007,14 +1007,26 @@ jobs:
               fi ;;
           esac
 
-      # Sharded: what the shards left, checked and combined.
+      # Sharded: what the shards left, checked and combined. "Re-run failed
+      # jobs" runs only the shards that failed, so the others' results are an
+      # earlier attempt's: every attempt's are downloaded, each to a directory
+      # of its own, and each shard's newest is the one used.
       - name: Download the shards' coverage and test files
         if: steps.plan.outputs.combine == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: integration-shard-${{ github.run_attempt }}-*
-          path: ${{ runner.temp }}/integration-shards
-          merge-multiple: true
+          pattern: integration-shard-*
+          path: ${{ runner.temp }}/integration-shard-artifacts
+
+      - name: Take each shard's newest result
+        if: steps.plan.outputs.combine == 'true'
+        uses: $/.github/actions/integration-shard
+        with:
+          mode: newest
+          count: ${{ inputs.integration-shards }}
+          artifacts: ${{ runner.temp }}/integration-shard-artifacts
+          lists: ${{ runner.temp }}/integration-shards
+          pytest-args: ""
 
       - name: Every test file ran in exactly one shard
         id: check
