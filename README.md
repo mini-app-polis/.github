@@ -2628,7 +2628,7 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
 
   | Outcome | What happens | The thread |
   |---|---|---|
-  | `FIXED` | The change is pushed on a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull request into `dev`, which automerge takes once its checks pass. The promote gets a `Fixing:` comment with its link. | Open until the next review sees the fix and resolves it. |
+  | `FIXED` | The change is formatted (`ruff format`, from the repository's locked environment, when it has a `pyproject.toml`) and pushed on a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull request into `dev`, which automerge takes once its checks pass. The promote gets a `Fixing:` comment with its link. | Open until the next review sees the fix and resolves it. |
   | `ACCEPTED` | WARN and INFO only: the code is right as it is, and the reason is posted. | Resolved. Reopen it to disagree. |
   | `NEEDS OWNER` | It turns on something only the owner can decide, and the question is posted. | Open. |
 
