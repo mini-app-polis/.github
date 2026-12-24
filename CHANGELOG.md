@@ -1,3 +1,10 @@
+## [4.7.1](https://github.com/mini-app-polis/.github/compare/v4.7.0...v4.7.1) (2026-12-24)
+
+### Bug Fixes
+
+* **integration:** use each shard's newest result, so re-running failed jobs works ([2581c41](https://github.com/mini-app-polis/.github/commit/2581c4192093fc74476c89171c1a777b6eb6af56))
+* **review:** format the reviewer's fix before it is pushed ([138f761](https://github.com/mini-app-polis/.github/commit/138f7613cd79cea535f24e7955f0b9c7d3b90d54))
+
 # [4.7.0](https://github.com/mini-app-polis/.github/compare/v4.6.0...v4.7.0) (2026-12-23)
 
 ### Features
