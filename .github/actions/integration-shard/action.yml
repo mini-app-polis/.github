@@ -1,6 +1,7 @@
 # Integration sharding (README, "Sharding the integration stage"): which
-# test files a shard runs (mode: split), and, once every shard has run,
-# whether every test file ran in exactly one of them (mode: check). The work
+# test files a shard runs (mode: split), and, once every shard has run, each
+# shard's newest result from any run attempt (mode: newest) and whether every
+# test file ran in exactly one of them (mode: check). The work
 # is shard.py beside this file, which scripts/test-integration-shard.sh
 # proves case by case. Run from the repository's directory.
 #
@@ -14,11 +15,11 @@
 #   # then steps.shard.outputs.pytest-args, and the list at steps.shard.outputs.list
 
 name: integration-shard
-description: Split the integration tests into shards by file, or check that every file ran once.
+description: Split the integration tests into shards by file, gather the shards' newest results, or check that every file ran once.
 
 inputs:
   mode:
-    description: "split (this shard's pytest arguments) or check (every test file in exactly one shard's list); either also gives the floor (fail-under)."
+    description: "split (this shard's pytest arguments), newest (each shard's newest result, from artifacts to lists) or check (every test file in exactly one shard's list); either also gives the floor (fail-under)."
     required: true
   index:
     description: "split: this shard, from 0."
@@ -29,8 +30,11 @@ inputs:
   pytest-args:
     description: "The integration stage's pytest arguments: the tests' paths and the options."
     required: true
+  artifacts:
+    description: "newest: the directory holding the shards' downloaded artifacts, each in its own integration-shard-<attempt>-<i>."
+    default: ""
   lists:
-    description: "check: the directory holding every shard's shard-<i>.txt."
+    description: "newest: the directory to copy each shard's newest result to. check: the directory holding every shard's shard-<i>.txt."
     default: ""
   working-directory:
     description: "The repository's directory within the checkout."
@@ -59,6 +63,7 @@ runs:
         INDEX: ${{ inputs.index }}
         COUNT: ${{ inputs.count }}
         PYTEST_ARGS: ${{ inputs.pytest-args }}
+        ARTIFACTS: ${{ inputs.artifacts }}
         LISTS: ${{ inputs.lists }}
       run: |
         set -euo pipefail
@@ -71,6 +76,7 @@ runs:
             args="$(SHARD_LIST="${list}" python3 "${tool}" split "${INDEX}" "${COUNT}")"
             { echo "pytest-args=${args}"; echo "list=${list}"; } >> "$GITHUB_OUTPUT"
             printf 'Shard %s of %s: %s test files\n' "$((INDEX + 1))" "${COUNT}" "$(wc -l < "${list}")" ;;
+          newest) python3 "${tool}" newest "${COUNT}" "${ARTIFACTS}" "${LISTS}" ;;
           check) python3 "${tool}" check "${COUNT}" "${LISTS}" ;;
-          *) echo "::error::mode must be split or check, not '${MODE}'."; exit 1 ;;
+          *) echo "::error::mode must be split, newest or check, not '${MODE}'."; exit 1 ;;
         esac

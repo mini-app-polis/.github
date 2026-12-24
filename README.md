@@ -435,6 +435,10 @@ Postgres service container of its own, so the suites' row locks and their
   shards' coverage, and holds it to the repository's floor once: its
   `[tool.coverage.report] fail_under`, or the `--cov-fail-under` its
   arguments name.
+- **"Re-run failed jobs" works.** GitHub re-runs only the shards that
+  failed. The `integration` job takes each shard's newest result from any
+  attempt of the run, so the shards that passed before still count. Results
+  are kept for one day; after that, re-run all jobs.
 - **Extra checks beside the shards.** `integration-commands` run as their
   own `integration-checks` job beside the shards, with the synced
   environment, uv, its own Postgres service container, Node and the system
@@ -2624,7 +2628,7 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
 
   | Outcome | What happens | The thread |
   |---|---|---|
-  | `FIXED` | The change is pushed on a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull request into `dev`, which automerge takes once its checks pass. The promote gets a `Fixing:` comment with its link. | Open until the next review sees the fix and resolves it. |
+  | `FIXED` | The change is formatted (`ruff format`, from the repository's locked environment, when it has a `pyproject.toml`) and pushed on a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull request into `dev`, which automerge takes once its checks pass. The promote gets a `Fixing:` comment with its link. | Open until the next review sees the fix and resolves it. |
   | `ACCEPTED` | WARN and INFO only: the code is right as it is, and the reason is posted. | Resolved. Reopen it to disagree. |
   | `NEEDS OWNER` | It turns on something only the owner can decide, and the question is posted. | Open. |
 
