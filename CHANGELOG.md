@@ -1,3 +1,9 @@
+## [4.7.3](https://github.com/mini-app-polis/.github/compare/v4.7.2...v4.7.3) (2026-12-24)
+
+### Bug Fixes
+
+* **lambda-zip:** install from the lockfile's own links, not PyPI's index ([2336674](https://github.com/mini-app-polis/.github/commit/23366740816d7f53a331a3ede95acfe6b439a7f8))
+
 ## [4.7.2](https://github.com/mini-app-polis/.github/compare/v4.7.1...v4.7.2) (2026-12-24)
 
 ### Bug Fixes
