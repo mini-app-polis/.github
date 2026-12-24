@@ -68,17 +68,20 @@ case "${1:-}" in
   build)
     rm -rf "${BUILD}"
     mkdir -p "${BUILD}"
-    requirements="$(dirname "${BUILD}")/requirements.lock.txt"
+    lock="$(dirname "${BUILD}")/pylock.toml"
     # From the lockfile, not a fresh resolve: the zip carries exactly the
-    # versions the test stages ran against (CD-020).
-    uv export --frozen --no-dev --no-emit-project --no-hashes \
-      --format requirements-txt -o "${requirements}"
+    # versions the test stages ran against (CD-020). As pylock.toml, which
+    # keeps each file's address and hash, so the install never reads PyPI's
+    # index: an edge of its CDN can go on serving an index without a release
+    # that was published minutes ago.
+    uv export --frozen --no-dev --no-emit-project \
+      --format pylock.toml -o "${lock}" --quiet
 
     # Guard 1. Left to itself uv picks the newest wheel the *runner* can
     # load, for the runner's architecture.
     uv pip install --python "${PY}" \
       --python-platform "${WHEEL_ARCH}-${MANYLINUX}" \
-      --target "${BUILD}" -r "${requirements}" --quiet
+      --target "${BUILD}" -r "${lock}" --quiet
     uv pip install --python "${PY}" --target "${BUILD}" --no-deps . --quiet
 
     rm -rf "${BUILD}/boto3" "${BUILD}/botocore" "${BUILD}/s3transfer" "${BUILD}/jmespath"
