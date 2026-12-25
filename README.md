@@ -2629,8 +2629,8 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
   | Outcome | What happens | The thread |
   |---|---|---|
   | `FIXED` | The change is formatted (`ruff format`, from the repository's locked environment, when it has a `pyproject.toml`) and pushed on a `review-fix/<promote>-<sha>` branch as the agent App and opened as a pull request into `dev`, which automerge takes once its checks pass. The promote gets a `Fixing:` comment with its link. | Open until the next review sees the fix and resolves it. |
-  | `ACCEPTED` | WARN and INFO only: the code is right as it is, and the reason is posted. | Resolved. Reopen it to disagree. |
-  | `NEEDS OWNER` | It turns on something only the owner can decide, and the question is posted. | Open. |
+  | `ACCEPTED` | WARN and INFO only: the code is right as it is, and the reason is posted. A finding that only asks to confirm a working design is accepted, and so is an INFO the run is unsure of. | Resolved. Reopen it to disagree. |
+  | `NEEDS OWNER` | It names a real risk or a change in behaviour that nothing in the repository settles, and the question is posted. | Open. |
 
   What it leaves open is the owner's: apply the suggestion, push a fix, or
   resolve the thread (a reply saying why helps). That includes an ERROR the

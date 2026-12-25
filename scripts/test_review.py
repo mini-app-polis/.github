@@ -713,6 +713,15 @@ class UserAgent(unittest.TestCase):
 class Outcomes(unittest.TestCase):
     """What a fix run says of each finding, and what its thread gets."""
 
+    def test_the_prompt_keeps_the_owner_for_what_the_repository_does_not_settle(self) -> None:
+        finding = {"path": "a.py", "line": 2, "body": "**INFO** · general\n\nIs this wanted?"}
+        for edit in (True, False):
+            prompt = " ".join(review.fix_prompt([finding], 7, edit=edit).split())
+            self.assertIn("only asks to confirm something is wanted", prompt)
+            self.assertIn("nothing in the repository settles it", prompt)
+            self.assertIn("choose this for a WARN and ACCEPTED for an INFO", prompt)
+            self.assertIn("an ERROR is never accepted here", prompt)
+
     def test_the_closing_lines_are_read_with_or_without_markdown(self) -> None:
         text = "I looked.\nFIXED: 1: renamed it\n- **ACCEPTED**: 2: the cap is meant\nNEEDS OWNER: #3: Which?\nFIXED: 9: no such"
         self.assertEqual(review.outcomes(text, 3), {
