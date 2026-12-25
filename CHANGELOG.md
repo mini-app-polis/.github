@@ -1,3 +1,9 @@
+## [4.7.4](https://github.com/mini-app-polis/.github/compare/v4.7.3...v4.7.4) (2026-12-25)
+
+### Bug Fixes
+
+* **review:** accept findings that only ask to confirm a working design instead of holding the promote ([cd31995](https://github.com/mini-app-polis/.github/commit/cd3199514cf4e0f07a2f8f061e393b5092df7aa4))
+
 ## [4.7.3](https://github.com/mini-app-polis/.github/compare/v4.7.2...v4.7.3) (2026-12-24)
 
 ### Bug Fixes
