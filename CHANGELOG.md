@@ -1,3 +1,5 @@
+## [4.7.5](https://github.com/mini-app-polis/.github/compare/v4.7.4...v4.7.5) (2026-12-28)
+
 ## [4.7.4](https://github.com/mini-app-polis/.github/compare/v4.7.3...v4.7.4) (2026-12-25)
 
 ### Bug Fixes
