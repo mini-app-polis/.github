@@ -9,13 +9,25 @@
 # and the budget. A repository with a caller is one the agent may change;
 # one without is never a target.
 #
-# **The model never holds a GitHub write credential.** The checkout keeps no
-# credentials, and the agent's step has the Anthropic key and nothing else.
-# It edits files and runs the repository's own checks; it cannot commit,
-# push or open anything. The steps after it, which are fixed, decide what
-# happened, then mint the agent App's token, push `agent/<task>-<run>`, and
-# open the pull request, ready for review, based on the branch the run
-# started on. Into `dev`, automerge.yml merges it once every check on its
+# **Three jobs, so the agent's code never shares a machine with a credential
+# that can write.** The agent, the repository's checks and the repairs run
+# code nobody has reviewed, and code left running could read whatever else
+# its job is given. So:
+#
+#   1. `preflight` checks the inputs and that the secrets are set, and names
+#      the branch and the commit to work from. It runs nothing from the
+#      repository. It is a job of its own because a step that only asks
+#      whether a secret is set still brings that secret into its job.
+#   2. `agent` runs the model, the checks and the repairs. Its only secret is
+#      the Anthropic key. It edits files; it cannot push or open anything. It
+#      hands its result and its change over as files (scripts/agent_change.py).
+#   3. `land` starts on a clean machine from the same commit. It checks what
+#      it was handed, trusting none of it, and puts the change into git's
+#      index without writing its files to disk or running anything from it.
+#      Then it mints the agent App's token, pushes `agent/<task>-<run>`,
+#      opens the pull request, ready for review, and reports.
+#
+# The pull request is based on the branch the run started on. Into `dev`, automerge.yml merges it once every check on its
 # head has passed, like any other pull request; the promote pull request's
 # review is the gate before `main`. Into `main` (this repository), a person
 # merges it. Its body carries the task's Done when and Constraints under fixed
@@ -56,8 +68,8 @@
 # comment, the form its Review check reads item by item. A repair's
 # answers, when it gives them, replace the first run's.
 #
-# **The result always reports.** The last step runs whatever happened before
-# it, and posts how the run ended, what it cost (Claude Code's own figure)
+# **The result always reports.** `land` runs whatever happened before it,
+# and its last step posts how the run ended, what it cost (Claude Code's own figure)
 # and the pull request with its Done when answers, or its questions, with
 # the task-agent machine key, which may post a result and nothing else. The
 # API hands it to task-manager-cog, which moves the task and, for a pull
@@ -88,8 +100,8 @@
 #
 # **dry_run** runs everything but the model, the push and the post: it
 # proves the checkout, the toolchain, CI's test stage on the unchanged
-# branch, the App's credentials and the API key, and prints the result it
-# would have posted. A dry run whose test stage fails fails.
+# branch, the hand-over between the jobs, the App's credentials and the API
+# key, and prints the result it would have posted. A dry run whose test stage fails fails.
 #
 # Secrets: AGENT_ANTHROPIC_API_KEY (the agent's own Anthropic workspace),
 # AGENT_APP_CLIENT_ID and AGENT_APP_PRIVATE_KEY (the agent App), and
@@ -216,30 +228,23 @@ env:
   npm_config_fetch_retry_maxtimeout: "60000"
 
 jobs:
-  agent:
+  # The only job that looks at every secret, and it runs nothing from the
+  # repository.
+  preflight:
     runs-on: ubuntu-24.04
-    # The branch push and the pull request use the App's token; this
-    # run's own token only checks the repository out.
+    timeout-minutes: 5
     permissions:
       contents: read
-    # Below task-manager-cog's AGENT_RUN_TIMEOUT_MINUTES, so a run it fails
-    # as overdue has stopped.
-    timeout-minutes: 60
-    env:
-      RUN_ID: ${{ inputs.run_id }}
-      TASK_ID: ${{ inputs.task_id }}
-      MODEL: ${{ inputs.model }}
-      BUDGET: ${{ inputs.budget_usd }}
-      DRY_RUN: ${{ inputs.dry_run }}
-      API_URL: ${{ inputs.api-url || 'https://api.kaianolevine.com' }}
-      REPAIR_BUDGET: ${{ inputs.repair-budget-usd || vars.AGENT_REPAIR_BUDGET_USD || '0.50' }}
-      # The branch the run was started on: the checkout, and the pull
-      # request's base.
-      BASE: ${{ github.ref_name }}
+    outputs:
+      branch: ${{ steps.inputs.outputs.branch }}
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Check the inputs and the secrets
         id: inputs
         env:
+          RUN_ID: ${{ inputs.run_id }}
+          TASK_ID: ${{ inputs.task_id }}
+          BUDGET: ${{ inputs.budget_usd }}
           HAS_ANTHROPIC: ${{ secrets.AGENT_ANTHROPIC_API_KEY != '' }}
           HAS_APP: ${{ secrets.AGENT_APP_CLIENT_ID != '' && secrets.AGENT_APP_PRIVATE_KEY != '' }}
           HAS_API: ${{ secrets.TASK_AGENT_API_KEY != '' }}
@@ -261,9 +266,37 @@ jobs:
           slug=$(printf '%s' "$TASK_ID" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/-\{2,\}/-/g; s/^-//; s/-$//')
           echo "branch=agent/${slug:-task}-${RUN_ID:0:8}" >> "$GITHUB_OUTPUT"
 
+      # One commit for both jobs, read here: `land` cannot take the agent's
+      # word for where its change started.
+      - name: Read the commit to work from
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BASE}" --jq .object.sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no commit found for ${BASE}."; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  # Runs code nobody has reviewed. Its one secret is the Anthropic key: a
+  # step here must never name another, in an `env:` or an `if:` alike.
+  agent:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    # With the other two jobs', below task-manager-cog's
+    # AGENT_RUN_TIMEOUT_MINUTES, so a run it fails as overdue has stopped.
+    timeout-minutes: 60
+    env:
+      MODEL: ${{ inputs.model }}
+      BUDGET: ${{ inputs.budget_usd }}
+      REPAIR_BUDGET: ${{ inputs.repair-budget-usd || vars.AGENT_REPAIR_BUDGET_USD || '0.50' }}
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ needs.preflight.outputs.sha }}
           persist-credentials: false
 
       # As a ci.yml runs it under `services:`, which cannot depend on an
@@ -558,7 +591,7 @@ jobs:
           terraform-dir: ${{ steps.ci.outputs.terraform-dir }}
 
       - id: fleet
-        if: ${{ !inputs.dry_run && steps.decide.outputs.outcome == 'succeeded' && steps.checks.outcome == 'failure' }}
+        if: ${{ !cancelled() }}
         uses: $/.github/actions/fleet-scripts
 
       # Repairs, in the same conversation, each with the stage's latest
@@ -636,8 +669,7 @@ jobs:
             echo "log=$log"
           } >> "$GITHUB_OUTPUT"
 
-      # How the run ended, with the test stage counted: what the steps after
-      # this one read.
+      # How the run ended, with the test stage counted: what is handed over.
       - name: Settle the outcome
         id: settle
         if: ${{ !inputs.dry_run }}
@@ -651,7 +683,7 @@ jobs:
           REPAIR_ATTEMPTS: ${{ steps.repair.outputs.attempts }}
           REPAIR_COST: ${{ steps.repair.outputs.cost }}
           LOG: ${{ steps.repair.outputs.log || steps.checks.outputs.log }}
-          BRANCH: ${{ steps.inputs.outputs.branch }}
+          BRANCH: ${{ needs.preflight.outputs.branch }}
         run: |
           outcome="${DECIDED:-failed}"
           reason="$DECIDED_REASON"
@@ -700,9 +732,76 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Settled: $outcome${reason:+ ($reason)}; cost: ${cost:-unknown}"
 
+      # Whatever happened above, so `land` can say how far the run got.
+      - name: Pack the result and the change
+        if: always()
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+          OUTCOME: ${{ steps.settle.outputs.outcome }}
+          COST: ${{ steps.settle.outputs.cost }}
+          REASON: ${{ steps.settle.outputs.reason }}
+          PUSH: ${{ steps.settle.outputs.push }}
+          SUBJECT: ${{ steps.decide.outputs.subject }}
+          CHECKS: ${{ steps.checks.outcome }}
+        run: python3 "$FLEET_DIR/scripts/agent_change.py" pack "$RUNNER_TEMP/agent-result"
+
+      - name: Hand them over
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-result
+          path: ${{ runner.temp }}/agent-result
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: warn
+
+  # Holds the credentials, on a machine the agent's code never ran on.
+  # Everything in the hand-over is untrusted: it is read by
+  # scripts/agent_change.py, from this repository, and by jq from the file
+  # that script writes.
+  land:
+    needs: [preflight, agent]
+    if: always()
+    runs-on: ubuntu-24.04
+    # The branch push and the pull request use the App's token; this
+    # run's own token only checks the repository out.
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env:
+      RUN_ID: ${{ inputs.run_id }}
+      TASK_ID: ${{ inputs.task_id }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      API_URL: ${{ inputs.api-url || 'https://api.kaianolevine.com' }}
+      # The branch the run was started on: the pull request's base.
+      BASE: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.preflight.outputs.sha != '' }}
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+
+      - id: fleet
+        uses: $/.github/actions/fleet-scripts
+
+      # A run that stopped before handing anything over has no artifact.
+      - name: Fetch what the agent handed over
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-result
+          path: ${{ runner.temp }}/agent-result
+
+      - name: Check it, and put the change in the index
+        id: take
+        env:
+          FLEET_DIR: ${{ steps.fleet.outputs.dir }}
+        run: python3 "$FLEET_DIR/scripts/agent_change.py" take "$RUNNER_TEMP/agent-result"
+
       - name: Mint the agent App's token
         id: app-token
-        if: ${{ inputs.dry_run || steps.settle.outputs.push == 'true' }}
+        if: ${{ inputs.dry_run || steps.take.outputs.push == 'true' }}
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.AGENT_APP_CLIENT_ID }}
@@ -716,25 +815,26 @@ jobs:
       # so a person can look, but gets no pull request.
       - name: Push the branch and open a pull request
         id: pr
-        if: ${{ !inputs.dry_run && steps.settle.outputs.push == 'true' }}
+        if: ${{ !inputs.dry_run && steps.take.outputs.push == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          BRANCH: ${{ steps.inputs.outputs.branch }}
-          SUBJECT: ${{ steps.decide.outputs.subject }}
-          COST: ${{ steps.settle.outputs.cost }}
-          OUTCOME: ${{ steps.settle.outputs.outcome }}
+          BRANCH: ${{ needs.preflight.outputs.branch }}
+          OUTCOME: ${{ steps.take.outputs.outcome }}
           TASK: ${{ inputs.task }}
         run: |
           set -euo pipefail
+          landed="$RUNNER_TEMP/landed.json"
+          subject=$(jq -r .subject "$landed")
+          cost=$(jq -r .cost "$landed")
           bot="${APP_SLUG}[bot]"
           bot_id=$(gh api "/users/${bot}" --jq .id)
           git config user.name "$bot"
           git config user.email "${bot_id}+${bot}@users.noreply.github.com"
           git switch -c "$BRANCH"
-          # Coverage data from CI's test stage is never part of the change.
-          git add -A -- . ':(exclude,glob)**/.coverage' ':(exclude,glob)**/.coverage.*'
-          git commit -q -m "$SUBJECT"
+          # The index already holds the change; the files on disk are still
+          # the ones it started from.
+          git commit -q -m "$subject"
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
           if [ "$OUTCOME" != "succeeded" ]; then
             echo "Pushed ${BRANCH}; no pull request: the change fails CI's test stage."
@@ -745,7 +845,7 @@ jobs:
           done_when=$(field "Done when")
           constraints=$(field "Constraints")
           {
-            echo "Opened by the agent for ${TASK_ID} (agent run \`${RUN_ID}\`), cost \$${COST:-unknown}."
+            echo "Opened by the agent for ${TASK_ID} (agent run \`${RUN_ID}\`), cost \$${cost:-unknown}."
             echo
             echo "Into \`dev\` it merges itself once every check passes; into \`main\` a person merges it. The task closes when a comment on it starting \`Landed:\` confirms green CI on ${BASE}. The agent's own account below is not proof the work is done."
             echo
@@ -759,10 +859,10 @@ jobs:
             echo
             echo "### The agent's summary"
             echo
-            cat "$RUNNER_TEMP/summary.md"
+            jq -r .summary "$landed"
           } > "$RUNNER_TEMP/body.md"
           url=$(gh pr create -R "$GITHUB_REPOSITORY" --base "$BASE" --head "$BRANCH" \
-            --title "$SUBJECT" --body-file "$RUNNER_TEMP/body.md")
+            --title "$subject" --body-file "$RUNNER_TEMP/body.md")
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Opened $url"
 
@@ -770,32 +870,24 @@ jobs:
         if: always()
         env:
           API_KEY: ${{ secrets.TASK_AGENT_API_KEY }}
-          DECIDED: ${{ steps.settle.outputs.outcome }}
-          COST: ${{ steps.settle.outputs.cost }}
-          DECIDED_REASON: ${{ steps.settle.outputs.reason }}
-          CHECKS: ${{ steps.checks.outcome }}
           PR_URL: ${{ steps.pr.outputs.url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          outcome="${DECIDED:-failed}"
-          reason="$DECIDED_REASON"
+          landed="$RUNNER_TEMP/landed.json"
+          if [ ! -s "$landed" ]; then
+            echo '{"outcome": "failed", "reason": "the run stopped before its result was read; see the workflow run"}' > "$landed"
+          fi
+          outcome=$(jq -r .outcome "$landed")
+          reason=$(jq -r '.reason // ""' "$landed")
+          cost=$(jq -r '.cost // ""' "$landed")
           if [ "$outcome" = "succeeded" ] && [ -z "$PR_URL" ]; then
             outcome=failed
             reason="the change was made but the pull request could not be opened"
           fi
-          if [ -z "$DECIDED" ]; then
-            reason="the run stopped before the agent finished; see the workflow run"
-          fi
-          questions="[]"
-          if [ "$outcome" = "needs_refining" ]; then
-            questions=$(cat "$RUNNER_TEMP/questions.json")
-          fi
-          answers="[]"
-          if [ "$outcome" = "succeeded" ] && [ -s "$RUNNER_TEMP/answers.json" ]; then
-            answers=$(cat "$RUNNER_TEMP/answers.json")
-          fi
+          questions=$(jq -c '.questions // []' "$landed")
+          answers=$(jq -c '.answers // []' "$landed")
           body=$(jq -n \
-            --arg run_id "$RUN_ID" --arg outcome "$outcome" --arg cost "$COST" \
+            --arg run_id "$RUN_ID" --arg outcome "$outcome" --arg cost "$cost" \
             --arg pr "$PR_URL" --arg run_url "$RUN_URL" --arg reason "$reason" \
             --argjson questions "$questions" --argjson answers "$answers" \
             '{run_id: $run_id, outcome: $outcome, actions_run_url: $run_url}
@@ -813,8 +905,8 @@ jobs:
             fi
             echo "Dry run: the API key works. The result a real run would post:"
             jq . <<<"$body"
-            if [ "$CHECKS" = "failure" ]; then
-              echo "::error::CI's test stage fails on the unchanged branch; see its step above."; exit 1
+            if [ "$(jq -r .checks_failed "$landed")" = "true" ]; then
+              echo "::error::CI's test stage fails on the unchanged branch; see its step in the agent job."; exit 1
             fi
             exit 0
           fi
