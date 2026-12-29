@@ -1,3 +1,9 @@
+## [4.7.6](https://github.com/mini-app-polis/.github/compare/v4.7.5...v4.7.6) (2026-12-29)
+
+### Bug Fixes
+
+* **agent:** keep write credentials out of the job that runs agent code ([1a51102](https://github.com/mini-app-polis/.github/commit/1a511027a4903fca3bd037e8b87de8ebf89adc31))
+
 ## [4.7.5](https://github.com/mini-app-polis/.github/compare/v4.7.4...v4.7.5) (2026-12-28)
 
 ## [4.7.4](https://github.com/mini-app-polis/.github/compare/v4.7.3...v4.7.4) (2026-12-25)
