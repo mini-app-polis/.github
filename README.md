@@ -2498,10 +2498,19 @@ repository the agent may change has a thin `workflow_dispatch` caller (the
 usage is in the workflow's header), and having that caller is what makes a
 repository a target.
 
-- **The model holds no GitHub write credential.** The checkout keeps none
-  and the agent's step has only the Anthropic key. It edits and runs the
-  repository's checks; later fixed steps push `agent/<task>-<run>` and open
-  the pull request as the agent App.
+- **The agent's code never shares a machine with a credential that can
+  write.** The run is three jobs. `preflight` checks the inputs and that the
+  secrets are set. `agent` runs the model, the repository's checks and the
+  repairs, with only the Anthropic key. `land` starts on a clean machine,
+  holds the App's key and the API key, pushes `agent/<task>-<run>`, opens the
+  pull request and reports.
+- **The hand-over is untrusted.** The agent's job passes its result and a
+  patch on as an artifact, kept for a day. `scripts/agent_change.py` checks
+  every field, refuses a patch that touches a workflow file, and puts the
+  rest into git's index without writing its files to disk or running
+  anything from it. `scripts/test_agent_change.py`, run by the self-test,
+  also fails if a step in the agent's job names any other secret: a job is
+  given every secret its steps name, even one that only asks if it is set.
 - **Merged like any other change into `dev`.** `automerge.yml` takes it
   once every check on its head has passed; the promote pull request, where
   the reviewer's findings hold the merge until resolved, is the gate before
@@ -2549,8 +2558,8 @@ repository a target.
   left out of what counts as a change and of the commit, whatever the
   repository's `.gitignore` says.
 - **`dry_run`** proves the checkout, toolchain, CI's test stage on the
-  unchanged branch, App and API key without calling the model, pushing or
-  posting.
+  unchanged branch, the hand-over between the jobs, App and API key without
+  calling the model, pushing or posting.
 - **Secrets:** `AGENT_ANTHROPIC_API_KEY`, `AGENT_APP_CLIENT_ID`,
   `AGENT_APP_PRIVATE_KEY` and `TASK_AGENT_API_KEY`, as organisation
   secrets written by Doppler's GitHub sync. The sync scopes an org secret
