@@ -27,11 +27,12 @@
 #      Then it mints the agent App's token, pushes `agent/<task>-<run>`,
 #      opens the pull request, ready for review, and reports.
 #
-# The pull request is based on the branch the run started on. Into `dev`, automerge.yml merges it once every check on its
-# head has passed, like any other pull request; the promote pull request's
-# review is the gate before `main`. Into `main` (this repository), a person
-# merges it. Its body carries the task's Done when and Constraints under fixed
-# headings, so a reviewer reads the change against the same objective.
+# The pull request is based on the branch the run started on. Into `dev`,
+# automerge.yml merges it once every check on its head has passed, like any
+# other pull request; the promote pull request's review is the gate before
+# `main`. Into `main` (this repository), a person merges it. Its body carries
+# the task's Done when and Constraints under fixed headings, so a reviewer
+# reads the change against the same objective.
 #
 # **This repository** has only `main`, and is its own caller: the
 # workflow_dispatch trigger below starts it here, on `main`. The agent still
@@ -68,14 +69,13 @@
 # comment, the form its Review check reads item by item. A repair's
 # answers, when it gives them, replace the first run's.
 #
-# **The result always reports.** `land` runs whatever happened before it,
-# and its last step posts how the run ended, what it cost (Claude Code's own figure)
-# and the pull request with its Done when answers, or its questions, with
-# the task-agent machine key, which may post a result and nothing else. The
-# API hands it to task-manager-cog, which moves the task and, for a pull
-# request, posts the `Handed off:` comment.
-# A run killed before it can report is failed by
-# task-manager-cog's sweep once it is overdue.
+# **The result always reports.** `land` runs whatever happened before it, and
+# its last step posts how the run ended, what it cost (Claude Code's own
+# figure) and the pull request with its Done when answers, or its questions,
+# with the task-agent machine key, which may post a result and nothing else.
+# The API hands it to task-manager-cog, which moves the task and, for a pull
+# request, posts the `Handed off:` comment. A run killed before it can report
+# is failed by task-manager-cog's sweep once it is overdue.
 #
 # **Toolchains.** The repository's lock file says what is installed before
 # the agent starts, and which check commands it may run: uv.lock (uv run),
@@ -98,10 +98,11 @@
 # **Coverage data** (.coverage, .coverage.*), which CI's test stage writes,
 # is never committed, whatever the repository's .gitignore says.
 #
-# **dry_run** runs everything but the model, the push and the post: it
-# proves the checkout, the toolchain, CI's test stage on the unchanged
-# branch, the hand-over between the jobs, the App's credentials and the API
-# key, and prints the result it would have posted. A dry run whose test stage fails fails.
+# **dry_run** runs everything but the model, the push and the post: it proves
+# the checkout, the toolchain, CI's test stage on the unchanged branch, the
+# hand-over between the jobs, the App's credentials and the API key, and
+# prints the result it would have posted. A dry run whose test stage fails
+# fails.
 #
 # Secrets: AGENT_ANTHROPIC_API_KEY (the agent's own Anthropic workspace),
 # AGENT_APP_CLIENT_ID and AGENT_APP_PRIVATE_KEY (the agent App), and
