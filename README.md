@@ -1405,9 +1405,10 @@ is opened or pushed to in that time cannot merge.
   3 January holds merges from 30 December through 3 January, and they are
   open again on 4 January. Dates come from the public list,
   `GET https://api.deejaytools.com/v1/events`, and every event on it counts.
-- **What holds the merge.** The `deploy freeze` job in `required.yml`, the
-  ruleset's required workflow, fails, and the ruleset blocks the merge until
-  that workflow passes. Its error names the event and the day merges open.
+- **What holds the merge.** The `deploy freeze` job fails, and the ruleset
+  blocks the merge until it passes. `deploy-freeze.yml` holds the job, and the
+  ruleset's required workflow, `required.yml`, calls it. Its error
+  names the event and the day merges open.
 - **When it runs.** GitHub runs a ruleset workflow only when a pull request is
   opened, reopened or pushed to; a label or a new day does not start it. So a
   pull request that went green before the freeze began stays green, and

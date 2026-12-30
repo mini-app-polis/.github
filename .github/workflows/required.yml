@@ -58,20 +58,12 @@ jobs:
       package-manager: ${{ needs.language.outputs.package-manager }}
       sbom: false
 
-  # Fails while an event is on, in the repositories pipeline.yaml's
-  # `deploy_freeze` lists; passes everywhere else. GitHub ignores activity
-  # types on a ruleset workflow, so neither a label nor a new day starts this:
-  # re-run the job, and it reads both afresh.
+  # Named in full at the current major's tag, like security.yml. GitHub
+  # ignores activity types on a ruleset workflow, so neither a label nor a new
+  # day starts this: re-run the job, and it reads both afresh.
   deploy-freeze:
     name: deploy freeze
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    uses: mini-app-polis/.github/.github/workflows/deploy-freeze.yml@v4
     permissions:
       pull-requests: read
-    steps:
-      - uses: mini-app-polis/.github/.github/actions/deploy-freeze@v4
-        with:
-          repo: ${{ github.repository }}
-          pull-request: ${{ github.event.pull_request.number }}
-          token: ${{ github.token }}

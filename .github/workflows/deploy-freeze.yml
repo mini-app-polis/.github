@@ -1,0 +1,27 @@
+# The event deploy freeze (README, "The event deploy freeze"): fails a pull
+# request into main while an event is on, in the repositories
+# pipeline.yaml's `deploy_freeze` lists, and passes everywhere else.
+#
+# required.yml calls it. It reads the date and the pull request's labels
+# afresh each time, so re-running the job is how a held one is let through.
+name: deploy-freeze
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  deploy-freeze:
+    name: deploy freeze
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Hold the merge while an event is on
+        uses: $/.github/actions/deploy-freeze
+        with:
+          repo: ${{ github.repository }}
+          pull-request: ${{ github.event.pull_request.number }}
+          token: ${{ github.token }}
