@@ -29,7 +29,8 @@ as infra does for Terraform.
 
 One is not called by any repository: `required.yml` is the organization
 ruleset's required workflow, the security controls a repository on the
-pipeline cannot skip (see Enforced and subscribed).
+pipeline cannot skip (see Enforced and subscribed) and the event deploy
+freeze.
 
 Two run from here over the whole fleet and open pull requests into other
 repositories' `dev`: `dependency-fix.yml` re-locks packages the dependency
@@ -1392,6 +1393,49 @@ Two layers keep the pipeline whole.
   caller to be thin, at the current major, with no inline jobs beyond the
   extension points and no deploy path outside the pipeline.
 
+### The event deploy freeze
+
+A deploy restarts an app its users may be in the middle of using at an event.
+So the repositories `pipeline.yaml`'s `deploy_freeze` lists are under a freeze
+from the day before an event until it is over: a pull request into `main` that
+is opened or pushed to in that time cannot merge.
+
+- **The days.** From the day before the event's start date through its end
+  date, whole days in the event's own timezone. An event from 31 December to
+  3 January holds merges from 30 December through 3 January, and they are
+  open again on 4 January. Dates come from the public list,
+  `GET https://api.deejaytools.com/v1/events`, and every event on it counts.
+- **What holds the merge.** The `deploy freeze` job in `required.yml`, the
+  ruleset's required workflow, fails, and the ruleset blocks the merge until
+  that workflow passes. Its error names the event and the day merges open.
+- **When it runs.** GitHub runs a ruleset workflow only when a pull request is
+  opened, reopened or pushed to; a label or a new day does not start it. So a
+  pull request that went green before the freeze began stays green, and
+  nothing stops its merge. A held one stays red after the event until its
+  failed `deploy freeze` job is re-run, which reads the date and the labels
+  afresh.
+- **Overriding it.** Add the label `deploy-freeze-override` to the pull
+  request, a hotfix's promotion included, then re-run the failed `deploy
+  freeze` job. The label covers that pull request alone, later pushes to it
+  included. The check's summary and a notice say which event was overridden,
+  who added the label and when, and the pull request's own timeline keeps the
+  label for good.
+- **Dates that cannot be read.** The check warns and passes. One event with a
+  bad date or timezone is warned about and not counted, and the others still
+  are.
+
+The label has to exist in each repository before it can be picked:
+
+```bash
+for repo in $(python3 .github/actions/deploy-freeze/deploy-freeze.py repos); do
+  gh label create deploy-freeze-override --repo "mini-app-polis/$repo" \
+    --color B60205 --description "Merge to main during an event's deploy freeze"
+done
+```
+
+The logic is `.github/actions/deploy-freeze/deploy-freeze.py`; `deploy freeze
+check` in the self-test runs `scripts/test_deploy_freeze.py`.
+
 ### Finishing a stopped release
 
 A release that stopped partway is finished inside the pipeline, never by
@@ -2596,7 +2640,9 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
 - **The free filter first.** A promote whose changes are only lockfiles,
   generated or release files (`facts.json`, `CHANGELOG.md`), documentation,
   or dependency and version lines in `pyproject.toml` or `package.json` is
-  skipped with a one-line comment and no model call.
+  skipped with a one-line comment and no model call. One with a thread of an
+  earlier review still open is reviewed all the same: the change may be that
+  thread's fix, and only a review resolves it.
 - **One model call.** The coding standards' reviewer instructions (the
   published catalog's `reviewer_instructions`) and the repository's file
   map are a cached prefix (read from the catalog response's `data`); the

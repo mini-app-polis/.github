@@ -594,6 +594,22 @@ class Threads(Fakes):
         self.assertEqual([m["variables"] for m in self.mutations()], [{"id": "T1"}])
         self.assertEqual(self.resolved_with, "Bearer app")
 
+    def test_a_documentation_only_fix_is_reviewed_and_resolves_its_thread(self) -> None:
+        self.last = LAST
+        self.files = [changed("README.md")]
+        self.threads = [thread("T1", comments=2)]
+        self.thread_answers = [{"id": "T1", "addressed": True, "note": "The README says so now."}]
+        self.env["REVIEW_RESOLVE_TOKEN"] = "app"
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.posted("/v1/reviews/runs")[0]["outcome"], "reviewed")
+        self.assertEqual([m["variables"] for m in self.mutations()], [{"id": "T1"}])
+
+    def test_a_documentation_only_change_is_skipped_once_its_threads_are_closed(self) -> None:
+        self.files = [changed("README.md")]
+        self.threads = [thread("T1", resolved=True), thread("T2", author="kaianolevine")]
+        self.assertEqual(self.go(), 0)
+        self.assertIn("Review skipped", self.posted("/issues/7/comments")[0]["body"])
+
     def test_a_thread_still_open_is_left_alone(self) -> None:
         self.threads = [thread("T1")]
         self.thread_answers = [{"id": "T1", "addressed": False, "note": "Still pinned."}]

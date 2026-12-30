@@ -7,7 +7,9 @@ review.yml runs this on a pull request's run (ecosystem-standards ADR-0019):
       Reviews the promote pull request (dev into main) named by the
       environment against the standards; others are not reviewed. A
       promote whose changes are only dependency updates, documentation or
-      generated files is skipped with a one-line note and no model call.
+      generated files is skipped with a one-line note and no model call,
+      unless a thread of an earlier review is still open: the change may be
+      its fix, and only a review resolves it.
       Otherwise one request to the model API, with the
       standards' reviewer instructions and the repository's file map as a
       cached prefix and the diff with the changed files in full after it,
@@ -869,10 +871,12 @@ def run() -> int:
         except Failure:
             pass  # the commit is gone (a force push): review it all
 
-    if kind == "promote":
-        reason = skip_reason(files)
-        if reason:
-            return skipped(reason)
+    threads = open_threads(gh, number)
+    # With a thread open the change may be its fix, a README's included, and
+    # only a review resolves it.
+    reason = skip_reason(files)
+    if reason and not (files and threads):
+        return skipped(reason)
 
     models = json.loads(env("REVIEW_MODELS", "{}") or "{}")
     prices = json.loads(env("REVIEW_MODEL_PRICES", "{}") or "{}")
@@ -894,7 +898,6 @@ def run() -> int:
         except (UnicodeDecodeError, OSError):
             return None
 
-    threads = open_threads(gh, number)
     context = build_context(
         threads=threads,
         kind=kind,
