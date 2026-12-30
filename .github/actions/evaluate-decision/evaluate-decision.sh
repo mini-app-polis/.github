@@ -16,7 +16,9 @@
 #       EVALUATE_API_KEY bearer key. Prints the queue message id the API
 #       answers with and exits 0 when it accepted; prints why on stderr and
 #       exits 1 when it did not, telling a block at the edge from a refusal
-#       by the API.
+#       by the API, or 3 when nothing answered: it could not be reached, or
+#       answered only with a server error (5xx). Retries wait
+#       EVALUATE_RETRY_SECONDS (default 5).
 #
 #   decide <answer-file>
 #       Reads one answer of GET /v1/evaluations/runs/outcome. Prints
@@ -45,6 +47,11 @@
 #       request is bounded by EVALUATE_REQUEST_SECONDS (default 30). The
 #       last answer read is copied to EVALUATE_ANSWER_FILE when it is set.
 #
+#   excepted <repo>
+#       Exits 0 when the repository may release with no answer:
+#       `release_without_answer` in pipeline.yaml, beside this script's own
+#       copy of the repository, lists it. Exits 1 when it does not.
+#
 # Exit 2 is a usage error in every command.
 set -euo pipefail
 
@@ -54,6 +61,7 @@ usage() {
   echo "       $0 decide <answer-file>" >&2
   echo "       $0 delay <attempt> <initial-seconds> <max-seconds>" >&2
   echo "       $0 poll <timeout-seconds> <initial-seconds> <max-seconds> <repo> <sha> <phase> <since>" >&2
+  echo "       $0 excepted <repo>" >&2
   exit 2
 }
 
@@ -99,16 +107,20 @@ request() {
   # --retry can send the request twice when the first landed and its answer
   # did not. The stage reads the newest evaluation of the commit, so a
   # second evaluation is tolerated; a dropped request is not.
-  status="$(curl -sS --retry 5 --retry-connrefused --retry-delay 5 --max-time 30 \
+  status="$(curl -sS --retry 5 --retry-connrefused --retry-delay "${EVALUATE_RETRY_SECONDS:-5}" --max-time 30 \
     -A "${USER_AGENT}" \
     -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" -H "Accept: application/json" \
     -o "${out}" -w '%{http_code}' -X POST "${url%/}/v1/evaluations/runs" --data-binary "${payload}")" || {
       echo "Could not reach ${url} at all." >&2
-      return 1
+      return 3
     }
   if [ "${status}" -ge 200 ] && [ "${status}" -lt 300 ]; then
     jq -r '.data.message_id // ""' "${out}" 2> /dev/null || echo ""
     return 0
+  fi
+  if [ "${status}" -ge 500 ]; then
+    echo "The API is failing: it answered ${status}." >&2
+    return 3
   fi
   # An HTML page means the request never reached the API: a 403 from the
   # edge and a 403 from authorization are different problems.
@@ -224,6 +236,19 @@ poll() {
   done
 }
 
+excepted() {
+  [ "$#" -eq 1 ] && [ -n "$1" ] || usage
+  # pipeline.yaml is found from this script, not the workspace: the runner
+  # fetches this whole repository at the action's ref.
+  local file
+  file="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../pipeline.yaml"
+  [ -f "${file}" ] || { echo "excepted: pipeline.yaml not found at ${file}" >&2; return 1; }
+  # The items of one block list, up to the next top-level line.
+  sed -n '/^release_without_answer:/,/^[^[:space:]#-]/p' "${file}" \
+    | sed -n -E 's/^[[:space:]]*-[[:space:]]*"?([A-Za-z0-9._-]+)"?[[:space:]]*(#.*)?$/\1/p' \
+    | grep -Fxq -- "$1"
+}
+
 [ "$#" -ge 1 ] || usage
 cmd="$1"; shift
 case "${cmd}" in
@@ -232,5 +257,6 @@ case "${cmd}" in
   decide) decide "$@" ;;
   delay) delay "$@" ;;
   poll) poll "$@" ;;
+  excepted) excepted "$@" ;;
   *) usage ;;
 esac

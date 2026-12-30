@@ -164,7 +164,30 @@ port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0))
 st=0; EVALUATE_API_URL="http://127.0.0.1:${port}" "${tool}" poll 2 1 1 watcher-cog "${SHA}" pre-release "${since}" > "${work}/out" 2> /dev/null || st=$?
 [ "${st}" = 3 ] && pass "an API that never answers times out" || fail "nothing listening exited ${st}"
 
+# No answer is told apart from a refusal: only it can use the exception.
+asks() {
+  local st=0
+  EVALUATE_RETRY_SECONDS=1 EVALUATE_API_KEY=fake-key "${tool}" request "${body}" > /dev/null 2> "${work}/err" || st=$?
+  echo "${st}"
+}
+got="$(EVALUATE_API_URL="http://127.0.0.1:${port}" asks)"
+[ "${got}" = 3 ] && pass "an API that cannot be reached is no answer (exit 3)" || fail "unreachable request exited ${got}"
+start_server down
+got="$(asks)"
+[ "${got}" = 3 ] && grep -q 503 "${work}/err" && pass "an API that is failing is no answer (exit 3)" || fail "failing request exited ${got}: $(cat "${work}/err")"
 start_server refuse
+got="$(asks)"
+[ "${got}" = 1 ] && pass "a refusal is an answer (exit 1)" || fail "refused request exited ${got}"
+
+# ---- excepted --------------------------------------------------------------
+for repo in api-kaianolevine-com evaluator-cog; do
+  "${tool}" excepted "${repo}" && pass "${repo} may release with no answer" || fail "${repo} is not excepted"
+done
+# watcher-cog and deejaytools-com are in pipeline.yaml, in another list.
+for repo in watcher-cog deejaytools-com api-deejaytools .github api-kaianolevine api.kaianolevine.com; do
+  refuses "${repo} may not" "${tool}" excepted "${repo}"
+done
+
 refuses "a refused request is not accepted" env EVALUATE_API_KEY=fake-key "${tool}" request "${body}"
 grep -q 403 "${work}/err" && pass "the refusal says what the API answered" || fail "refusal: $(cat "${work}/err")"
 start_server clean

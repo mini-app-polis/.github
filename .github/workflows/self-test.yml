@@ -626,6 +626,60 @@ jobs:
       poll-initial-seconds: 1
       poll-max-seconds: 2
 
+  # No answer (pipeline.yaml's release_without_answer): the repositories the
+  # evaluation runs on release when the API is down and when no outcome comes
+  # in time, and the errors channel is told; a blocking finding still stops
+  # them, and an API that is down still stops everyone else.
+  evaluate-pre-down-excepted:
+    uses: $/.github/workflows/stages-evaluate.yml
+    permissions: {}
+    with:
+      phase: pre-release
+      sha: ${{ github.sha }}
+      repo: api-kaianolevine-com
+      target: fake
+      fake-scenario: down
+      poll-initial-seconds: 1
+      poll-max-seconds: 2
+
+  evaluate-pre-unfinished-excepted:
+    uses: $/.github/workflows/stages-evaluate.yml
+    permissions: {}
+    with:
+      phase: pre-release
+      sha: ${{ github.sha }}
+      repo: evaluator-cog
+      target: fake
+      fake-scenario: running
+      evaluate-timeout-seconds: 5
+      poll-initial-seconds: 1
+      poll-max-seconds: 2
+
+  evaluate-pre-blocked-excepted:
+    uses: $/.github/workflows/stages-evaluate.yml
+    permissions: {}
+    with:
+      phase: pre-release
+      sha: ${{ github.sha }}
+      repo: api-kaianolevine-com
+      target: fake
+      fake-scenario: blocking
+      expect-failure: true
+      poll-initial-seconds: 1
+      poll-max-seconds: 2
+
+  evaluate-pre-down:
+    uses: $/.github/workflows/stages-evaluate.yml
+    permissions: {}
+    with:
+      phase: pre-release
+      sha: ${{ github.sha }}
+      target: fake
+      fake-scenario: down
+      expect-failure: true
+      poll-initial-seconds: 1
+      poll-max-seconds: 2
+
   # The pull-request phase, as pipeline.yml's evaluate-pr calls it; the
   # self-test's own commit stands in for the pull request's head.
   evaluate-pr-clean:
@@ -703,7 +757,7 @@ jobs:
 
   evaluate:
     name: evaluate stages check
-    needs: [evaluate-pre-clean, evaluate-pre-again, evaluate-pre-blocked, evaluate-pre-unfinished, evaluate-pr-clean, evaluate-pr-blocked, evaluate-post-published, evaluate-post-unpublished]
+    needs: [evaluate-pre-clean, evaluate-pre-again, evaluate-pre-blocked, evaluate-pre-unfinished, evaluate-pre-down-excepted, evaluate-pre-unfinished-excepted, evaluate-pre-blocked-excepted, evaluate-pre-down, evaluate-pr-clean, evaluate-pr-blocked, evaluate-post-published, evaluate-post-unpublished]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -719,6 +773,10 @@ jobs:
           PR_BLOCKED: ${{ needs.evaluate-pr-blocked.outputs.result }}/${{ needs.evaluate-pr-blocked.outputs.requested }}/${{ needs.evaluate-pr-blocked.outputs.outcome }}
           PUBLISHED: ${{ needs.evaluate-post-published.outputs.result }}/${{ needs.evaluate-post-published.outputs.requested }}/${{ needs.evaluate-post-published.outputs.outcome }}
           UNPUBLISHED: ${{ needs.evaluate-post-unpublished.outputs.result }}/${{ needs.evaluate-post-unpublished.outputs.requested }}/${{ needs.evaluate-post-unpublished.outputs.outcome }}
+          DOWN_EXCEPTED: ${{ needs.evaluate-pre-down-excepted.outputs.result }}/${{ needs.evaluate-pre-down-excepted.outputs.requested }}/${{ needs.evaluate-pre-down-excepted.outputs.outcome }}/${{ needs.evaluate-pre-down-excepted.outputs.exception }}/${{ needs.evaluate-pre-down-excepted.outputs.announced }}
+          UNFINISHED_EXCEPTED: ${{ needs.evaluate-pre-unfinished-excepted.outputs.result }}/${{ needs.evaluate-pre-unfinished-excepted.outputs.requested }}/${{ needs.evaluate-pre-unfinished-excepted.outputs.outcome }}/${{ needs.evaluate-pre-unfinished-excepted.outputs.exception }}/${{ needs.evaluate-pre-unfinished-excepted.outputs.announced }}
+          BLOCKED_EXCEPTED: ${{ needs.evaluate-pre-blocked-excepted.outputs.result }}/${{ needs.evaluate-pre-blocked-excepted.outputs.requested }}/${{ needs.evaluate-pre-blocked-excepted.outputs.outcome }}/${{ needs.evaluate-pre-blocked-excepted.outputs.exception }}/${{ needs.evaluate-pre-blocked-excepted.outputs.announced }}
+          DOWN: ${{ needs.evaluate-pre-down.outputs.result }}/${{ needs.evaluate-pre-down.outputs.requested }}/${{ needs.evaluate-pre-down.outputs.outcome }}/${{ needs.evaluate-pre-down.outputs.exception }}/${{ needs.evaluate-pre-down.outputs.announced }}
           CLEAN_RUN: ${{ needs.evaluate-pre-clean.outputs.run-id }}
           CLEAN_MESSAGE: ${{ needs.evaluate-pre-clean.outputs.message-id }}
         run: |
@@ -731,6 +789,11 @@ jobs:
           expect "pre-release asks again on a re-run, and passes" "${AGAIN}" "pass/true/success"
           expect "pre-release fails on an ERROR, so the release does not run" "${BLOCKED}" "blocked/true/failure"
           expect "pre-release fails closed when the evaluation never finishes" "${UNFINISHED}" "timeout/true/failure"
+          # These name the exception and the errors channel's post as well.
+          expect "an excepted repository releases when the API is down, and says so" "${DOWN_EXCEPTED}" "not-requested/false/success/true/true"
+          expect "an excepted repository releases when no outcome comes in time, and says so" "${UNFINISHED_EXCEPTED}" "timeout/true/success/true/true"
+          expect "an excepted repository is still stopped by an ERROR" "${BLOCKED_EXCEPTED}" "blocked/true/failure/false/"
+          expect "any other repository is stopped when the API is down" "${DOWN}" "not-requested/false/failure/false/"
           expect "pull-request passes a clean evaluation" "${PR_CLEAN}" "pass/true/success"
           expect "pull-request fails the pull request's check on an ERROR" "${PR_BLOCKED}" "blocked/true/failure"
           expect "post-release asks for the published release" "${PUBLISHED}" "requested/true/success"

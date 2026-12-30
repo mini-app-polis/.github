@@ -82,7 +82,8 @@
 #                                   bypass
 #   CI_VALIDATOR_API_KEY            evaluate-pr, evaluate-pre and
 #                                   evaluate-post
-#   DISCORD_WEBHOOK_URL_ERRORS      verify's alarm
+#   DISCORD_WEBHOOK_URL_ERRORS      verify's alarm, and evaluate-pre's when a
+#                                   release goes on with no answer
 #   CONTRACT_SUITE_API_KEY          contract, when contract-suite is set (a
 #                                   repository whose own suite uses another
 #                                   key keeps it as a repository secret of
@@ -672,6 +673,7 @@ jobs:
       sha: ${{ github.sha }}
     secrets:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+      discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
 
   # self-test is skipped for every profile but shared-workflows, so the
   # release accepts it skipped, and needs build and evaluate-pre to pass as

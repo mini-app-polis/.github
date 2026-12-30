@@ -20,6 +20,10 @@ Scenarios, for what the outcome says once something was asked for:
   running   running with a WARN finding, and never complete
   missing   no outcome route at all (404)
   refuse    the request itself is refused (403)
+  down      the API is failing: the request is answered 503
+
+It also takes the Discord errors channel's post (POST /discord), recorded
+like the rest, whatever the scenario.
 
 An outcome asked for a commit, repository or phase that was not requested,
 or without `since`, stays pending: the stage must read back exactly what it
@@ -128,6 +132,10 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         self.record({"method": "POST", "path": self.path, "body": body,
                      "auth": self.headers.get("Authorization")})
+        if self.path == "/discord":
+            return self.answer(200, {})
+        if SCENARIO == "down":
+            return self.answer(503, {"detail": "Service Unavailable"})
         if self.path != "/v1/evaluations/runs":
             return self.answer(404, {"detail": "Not Found"})
         if self.headers.get("Authorization") != f"Bearer {KEY}":

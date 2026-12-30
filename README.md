@@ -137,7 +137,7 @@ That is the caller's whole contract with the pipeline:
   organisation's secrets reach `pipeline.yml`, which passes each stage its
   own: `PROMOTE_APP_CLIENT_ID` and `PROMOTE_APP_PRIVATE_KEY` to `release`
   (it pushes as the promote App), `CI_VALIDATOR_API_KEY` to the evaluation
-  stages, `DISCORD_WEBHOOK_URL_ERRORS` to `verify`,
+  stages, `DISCORD_WEBHOOK_URL_ERRORS` to `verify` and `evaluate-pre`,
   `CONTRACT_SUITE_API_KEY` to `contract`, `RAILWAY_TOKEN` and
   `RAILWAY_TOKEN_DEVELOPMENT` to an `api-service` deploy, and
   `CLOUDFLARE_PAGES_API_TOKEN` to an `astro-site` deploy and verify.
@@ -1221,7 +1221,8 @@ the phase on every finding.
   for the outcome and passes only when the evaluation is complete and holds
   no blocking finding. It fails as soon as a blocking finding arrives, and
   it fails when no decision comes within `evaluate-timeout-seconds` (fail
-  closed): a release goes out only on an evaluation that said yes.
+  closed): a release goes out only on an evaluation that said yes, except
+  for the repositories the evaluation itself runs on (below).
 - **`evaluate-post`** (`phase: post-release`) runs after `verify`, on the
   release `release` published in the same run: its `version`, `tag` and
   `sha` come in as inputs from `release`'s outputs, never from another run.
@@ -1240,6 +1241,17 @@ blocks too. `WARN` ("remediation recommended") and `INFO` are reported in
 the job summary and do not block. Severities are what the evaluator posts,
 after the repository's exemptions, deferrals and downgrades in its
 `evaluator.yaml`, so a rule is waived for a repository there, not here.
+
+**When there is no answer.** `release_without_answer` in `pipeline.yaml`
+lists the repositories the evaluation cannot run without. If one of them is
+broken in production there is no evaluation, so its own fix could never be
+released. For those alone, `evaluate-pre` lets the release go on when the API
+cannot be reached or is failing (5xx), or when no decision comes in time.
+The run's summary says the release went out without an evaluation, and the
+Discord errors channel is told. A blocking finding still stops them, and so
+does a request the API refused (4xx), which is an answer. Every other
+repository fails closed. `evaluate-pr` makes no exception: it gates nothing,
+so it stays red to show there was no evaluation.
 
 **How it waits.** The request is answered before anything is evaluated, so
 `evaluate-pre` and `evaluate-pr` read `GET /v1/evaluations/runs/outcome?repo=&sha=&phase=&since=`
@@ -1289,6 +1301,8 @@ like `GET /v1/evaluations`, it is public and read-only.
 |---|---|
 | `result` | `pre-release` and `pull-request`: `pass`, `blocked`, `timeout`, `unsupported` or `not-requested`. `post-release`: `requested`, `not-requested` or `skipped` |
 | `requested` | `true` when the API accepted a request from this run |
+| `exception` | `pre-release`: `true` when there was no answer and the release goes on without one |
+| `announced` | `true` when that was posted to the errors channel |
 | `message-id` | The queue message the request became: the evaluation's id until it has a run |
 | `run-id` | `pre-release` and `pull-request`: the run the outcome was read from, which its findings are filed under |
 
@@ -1320,6 +1334,7 @@ No evaluation job uses the run's token, so each is called with
       sha: ${{ github.sha }}
     secrets:
       api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+      discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
 
   release:
     needs: [evaluate-pre]
