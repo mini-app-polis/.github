@@ -2640,7 +2640,9 @@ included, are not reviewed. The pipeline runs it on a promote's run. `scripts/re
 - **The free filter first.** A promote whose changes are only lockfiles,
   generated or release files (`facts.json`, `CHANGELOG.md`), documentation,
   or dependency and version lines in `pyproject.toml` or `package.json` is
-  skipped with a one-line comment and no model call.
+  skipped with a one-line comment and no model call. One with a thread of an
+  earlier review still open is reviewed all the same: the change may be that
+  thread's fix, and only a review resolves it.
 - **One model call.** The coding standards' reviewer instructions (the
   published catalog's `reviewer_instructions`) and the repository's file
   map are a cached prefix (read from the catalog response's `data`); the
