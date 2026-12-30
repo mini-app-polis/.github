@@ -1,3 +1,9 @@
+# [4.8.0](https://github.com/mini-app-polis/.github/compare/v4.7.6...v4.8.0) (2026-12-30)
+
+### Features
+
+* **evaluate:** let the evaluation's own repositories release when it gives no answer ([da73e67](https://github.com/mini-app-polis/.github/commit/da73e676fd8a0541779debf2cba5966bfc1f20cf))
+
 ## [4.7.6](https://github.com/mini-app-polis/.github/compare/v4.7.5...v4.7.6) (2026-12-29)
 
 ### Bug Fixes
