@@ -223,6 +223,21 @@ jobs:
       - name: Every guard and skip case decides as it should
         run: bash scripts/test-deploy-decision.sh
 
+  # The event deploy freeze, case by case: which days hold a pull request,
+  # the override, and dates that cannot be read.
+  deploy-freeze:
+    name: deploy freeze check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every freeze and override case decides as it should
+        run: python3 scripts/test_deploy_freeze.py
+
   # Testing a tree once, case by case: a push to main takes its stages from
   # dev only for a promote of a tree dev's run passed under this pipeline.
   tested-tree:
@@ -905,7 +920,7 @@ jobs:
   gate:
     name: gate
     if: always()
-    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, review-script, evaluate, fixture-workflows, fixture, detect-language, release-check]
+    needs: [workflow-checks, security-typescript, stages, build, artifact-digest, deploy-decision, deploy-freeze, verify-decision, pages-functions, static-site, lambda-functions, several-functions, pypi-publish, release-version, evaluate-decision, review-script, evaluate, fixture-workflows, fixture, detect-language, release-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

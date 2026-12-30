@@ -1,0 +1,35 @@
+# The event deploy freeze's check on one pull request (README, "The event
+# deploy freeze"): fails while an event is on, unless the pull request
+# carries the override label. required.yml runs it. The decision is
+# deploy-freeze.py beside this file; scripts/test_deploy_freeze.py proves it.
+#
+# An action, so that a run in another repository reads this repository's
+# script and pipeline.yaml, not its own checkout.
+
+name: deploy-freeze
+description: Hold a pull request into main while an event is on.
+
+inputs:
+  repo:
+    description: "The repository, as owner/name."
+    required: true
+  pull-request:
+    description: "The pull request's number."
+    required: true
+  token:
+    description: "A token that reads the repository's pull requests."
+    required: true
+  events-url:
+    description: "The public events list."
+    default: "https://api.deejaytools.com/v1/events"
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REPO: ${{ inputs.repo }}
+        PR: ${{ inputs.pull-request }}
+        GH_TOKEN: ${{ inputs.token }}
+        EVENTS_URL: ${{ inputs.events-url }}
+      run: python3 "${GITHUB_ACTION_PATH}/deploy-freeze.py" check
