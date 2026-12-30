@@ -15,9 +15,10 @@ and every event on it counts.
         label. Exits 0 otherwise, and says who added the label when that is
         why. Dates that cannot be read are a warning, never a hold.
 
-GH_TOKEN reads pull requests. EVENTS_URL is the events list. For tests only: FREEZE_NOW, an ISO
-time with an offset, stands for the present, FREEZE_RETRY_SECONDS is the wait
-between tries, and GITHUB_API_URL is where GitHub answers.
+GH_TOKEN reads pull requests. EVENTS_URL is the events list. For tests only:
+FREEZE_NOW, an ISO time with an offset, stands for the present,
+FREEZE_RETRY_SECONDS is the wait between tries, and GITHUB_API_URL is where
+GitHub answers.
 """
 
 from __future__ import annotations
@@ -86,7 +87,10 @@ def read_events() -> list | None:
             why = f"{type(exc).__name__}: {exc}"
         if attempt < tries:
             time.sleep(float(os.environ.get("FREEZE_RETRY_SECONDS", "5")))
-    report("warning", f"The event dates could not be read ({why}), so the freeze is not enforced.")
+    report(
+        "warning",
+        f"The event dates could not be read ({why}), so the freeze is not enforced.",
+    )
     return None
 
 
