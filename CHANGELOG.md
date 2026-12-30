@@ -1,3 +1,14 @@
+# [4.9.0](https://github.com/mini-app-polis/.github/compare/v4.8.0...v4.9.0) (2026-12-30)
+
+### Bug Fixes
+
+* **review:** address the review's findings on [#119](https://github.com/mini-app-polis/.github/issues/119) ([a722ab3](https://github.com/mini-app-polis/.github/commit/a722ab37a6e261b2810ef2b6f5de14aa76dd095a))
+* **review:** review a docs-only push while a thread is open ([2d0fe1d](https://github.com/mini-app-polis/.github/commit/2d0fe1db653efc9cecf64d42e08ab6b1750e21d6))
+
+### Features
+
+* **required:** hold merges to main while an event is on ([162d2f3](https://github.com/mini-app-polis/.github/commit/162d2f3fbcdfae4020fb5712573cd95fc7fcde02))
+
 # [4.8.0](https://github.com/mini-app-polis/.github/compare/v4.7.6...v4.8.0) (2026-12-30)
 
 ### Features
