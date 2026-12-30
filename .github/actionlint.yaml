@@ -86,6 +86,10 @@ paths:
     ignore:
       # The same `$/` form as review.yml, for the fleet-scripts action.
       - 'specifying action "\$/\.github/actions/fleet-scripts" in invalid format because ref is missing'
+  .github/workflows/deploy-freeze.yml:
+    ignore:
+      # The same `$/` form as review.yml, for the freeze's own action.
+      - 'specifying action "\$/\.github/actions/deploy-freeze" in invalid format because ref is missing'
   .github/workflows/review-command.yml:
     ignore:
       # The same `$/` form as review.yml, for the fleet-scripts action.

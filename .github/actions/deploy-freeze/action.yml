@@ -1,6 +1,6 @@
 # The event deploy freeze's check on one pull request (README, "The event
 # deploy freeze"): fails while an event is on, unless the pull request
-# carries the override label. required.yml runs it. The decision is
+# carries the override label. deploy-freeze.yml runs it. The decision is
 # deploy-freeze.py beside this file; scripts/test_deploy_freeze.py proves it.
 #
 # An action, so that a run in another repository reads this repository's
