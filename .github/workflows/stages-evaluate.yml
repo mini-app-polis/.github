@@ -15,6 +15,13 @@
 #                 so `release`, which needs it, does not run. It also fails
 #                 when no outcome comes in time: a release goes out only on
 #                 an evaluation that said yes, never on one that said nothing.
+#                 The exception is the repositories the evaluation itself
+#                 runs on, pipeline.yaml's release_without_answer: with no
+#                 answer (the API unreachable or failing, or no outcome in
+#                 time) their release goes on, so a fix can ship while they
+#                 are down. The run's summary says so and the Discord errors
+#                 channel is told. A blocking finding, and a request the API
+#                 refused, still stop them.
 #   post-release  evaluate-post, after `verify`, on the release `release`
 #                 published: its `version` and `sha` come in as inputs, from
 #                 the release stage's outputs in the same run, never from
@@ -67,6 +74,7 @@
 #         sha: ${{ github.sha }}
 #       secrets:
 #         api-key: ${{ secrets.CI_VALIDATOR_API_KEY }}
+#         discord-webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL_ERRORS }}
 #
 #     evaluate-post:
 #       needs: [release, verify]
@@ -128,7 +136,7 @@ on:
         type: string
         default: live
       fake-scenario:
-        description: "fake only: what the stand-in answers (clean, blocking, running, missing or refuse; stand-in.py says what each is). Consumers leave it."
+        description: "fake only: what the stand-in answers (clean, blocking, running, missing, refuse or down; stand-in.py says what each is). Consumers leave it."
         type: string
         default: clean
       expect-failure:
@@ -157,6 +165,9 @@ on:
       api-key:
         description: "The ci-validator machine key, the organisation secret CI_VALIDATOR_API_KEY. Required for target: live."
         required: false
+      discord-webhook-url:
+        description: "pre-release: the Discord errors channel's webhook (the fleet's DISCORD_WEBHOOK_URL_ERRORS), told when a release goes on with no answer. Without it the release still goes on, and the run says the channel was not told."
+        required: false
     outputs:
       result:
         description: "pre-release and pull-request: pass, blocked, timeout, unsupported or not-requested. post-release: requested, not-requested, or skipped when nothing was published."
@@ -170,6 +181,12 @@ on:
       run-id:
         description: "pre-release and pull-request: the run the outcome was read from, which the findings are filed under."
         value: ${{ jobs.evaluate.outputs.run-id }}
+      exception:
+        description: "pre-release: \"true\" when there was no answer and the release goes on because pipeline.yaml's release_without_answer lists the repository."
+        value: ${{ jobs.evaluate.outputs.exception }}
+      announced:
+        description: "\"true\" when that exception was posted to the errors channel."
+        value: ${{ jobs.evaluate.outputs.announced }}
       outcome:
         description: "The evaluate job's status (success or failure), for the self-test, which runs a case meant to fail."
         value: ${{ jobs.evaluate.outputs.outcome }}
@@ -188,6 +205,8 @@ jobs:
       requested: ${{ steps.result.outputs.requested }}
       message-id: ${{ steps.ask.outputs.message-id }}
       run-id: ${{ steps.ask.outputs.run-id }}
+      exception: ${{ steps.result.outputs.exception }}
+      announced: ${{ steps.discord.outputs.posted }}
       outcome: ${{ steps.outcome.outputs.outcome }}
     env:
       PHASE: ${{ inputs.phase }}
@@ -300,6 +319,8 @@ jobs:
           SKIP: ${{ steps.plan.outputs.skip }}
           RESULT: ${{ steps.ask.outputs.result }}
           REASON: ${{ steps.ask.outputs.reason }}
+          ANSWERED: ${{ steps.ask.outputs.answered }}
+          EXCEPTED: ${{ steps.ask.outputs.excepted }}
           MESSAGE_ID: ${{ steps.ask.outputs.message-id }}
           RUN_ID: ${{ steps.ask.outputs.run-id }}
           ANSWER: ${{ steps.ask.outputs.answer }}
@@ -308,19 +329,32 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${SKIP}" = true ]; then
-            echo "result=skipped" >> "$GITHUB_OUTPUT"
-            echo "requested=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "result=skipped"
+              echo "requested=false"
+              echo "exception=false"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           result="${RESULT:-not-requested}"
           requested=false
           [ -n "${RESULT}" ] && [ "${RESULT}" != not-requested ] && requested=true
+          # Only an explicit "no answer", only before a release, and only for
+          # a repository pipeline.yaml lists.
+          exception=false
+          if [ "${PHASE}" = pre-release ] && [ "${ANSWERED}" = false ] && [ "${EXCEPTED}" = true ]; then
+            exception=true
+          fi
           {
             echo "result=${result}"
             echo "requested=${requested}"
+            echo "exception=${exception}"
           } >> "$GITHUB_OUTPUT"
           {
             printf '### evaluate: %s (%s, %s)\n\n' "${result}" "${PHASE}" "${TARGET}"
+            if [ "${exception}" = true ]; then
+              printf '**Released without an evaluation.** The evaluation gave no answer, and release_without_answer in pipeline.yaml lets %s release without one.\n\n' "${REPO}"
+            fi
             echo "| | |"
             echo "|---|---|"
             echo "| Commit | \`${ORG}/${REPO}@${SHA}\` |"
@@ -339,7 +373,37 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # pre-release gates: only a pass lets the release run. pull-request
+      # Each use of the exception is told, in words. Not posting is a
+      # warning: the release this lets through may be the fix for an outage.
+      - name: Tell the Discord errors channel
+        id: discord
+        if: always() && steps.result.outputs.exception == 'true'
+        env:
+          WEBHOOK: ${{ inputs.target == 'fake' && format('{0}/discord', steps.fake.outputs.url) || secrets.discord-webhook-url }}
+          REASON: ${{ steps.ask.outputs.reason }}
+          REPO: ${{ steps.plan.outputs.repo }}
+          ORG: ${{ steps.plan.outputs.org }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK}" ]; then
+            echo "::warning::No discord-webhook-url: the errors channel was not told. Pass DISCORD_WEBHOOK_URL_ERRORS as the stage's secret."
+            exit 0
+          fi
+          content="$(printf '**releasing without an evaluation**: %s/%s at %s. The evaluation gave no answer, and this repository may release without one.\n%s\n%s' \
+            "${ORG}" "${REPO}" "${SHA:0:7}" "${REASON}" "${RUN_URL}")"
+          # No mentions, whatever the reason text holds.
+          if jq -cn --arg c "${content:0:1900}" '{content: $c, allowed_mentions: {parse: []}}' \
+              | curl -sS --fail-with-body --retry 3 --retry-all-errors --max-time 30 \
+                  -H "Content-Type: application/json" --data-binary @- "${WEBHOOK}" > /dev/null; then
+            echo "posted=true" >> "$GITHUB_OUTPUT"
+            echo "Posted to the errors channel."
+          else
+            echo "::warning::The post to the Discord errors channel failed."
+          fi
+
+      # pre-release gates: only a pass lets the release run, or no answer for
+      # a repository the exception covers. pull-request
       # fails the same way, on the pull request's check. post-release
       # reports: only a request the API did not accept fails it, because a
       # dropped request leaves the release unevaluated while looking fine.
@@ -355,8 +419,13 @@ jobs:
         env:
           RESULT: ${{ steps.result.outputs.result }}
           REASON: ${{ steps.ask.outputs.reason }}
+          EXCEPTION: ${{ steps.result.outputs.exception }}
         run: |
           set -euo pipefail
+          if [ "${EXCEPTION}" = true ]; then
+            echo "::warning title=evaluate ${PHASE}: released without an evaluation::${REASON}"
+            exit 0
+          fi
           case "${PHASE}:${RESULT}" in
             pre-release:pass|pull-request:pass|post-release:requested)
               echo "${PHASE}: ${RESULT}" ;;

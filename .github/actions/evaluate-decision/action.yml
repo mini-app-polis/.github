@@ -73,6 +73,12 @@ outputs:
   run-id:
     description: "With wait: the run the outcome was read from; empty while nothing had arrived."
     value: ${{ steps.evaluate.outputs.run-id }}
+  answered:
+    description: "\"false\" when there was no answer to act on: the API could not be reached or was failing (5xx), or with wait, no decision came in time. \"true\" otherwise, a refusal included."
+    value: ${{ steps.evaluate.outputs.answered }}
+  excepted:
+    description: "\"true\" when pipeline.yaml's release_without_answer lists the repository."
+    value: ${{ steps.evaluate.outputs.excepted }}
   reason:
     description: "Why, in one line."
     value: ${{ steps.evaluate.outputs.reason }}
@@ -119,11 +125,18 @@ runs:
         # A bad phase or sha is the stage's fault, not the API's.
         body="$("${tool}" body "${PHASE}" "${REPO}" "${ORG}" "${SHA}" "${REF}")"
 
+        excepted=false
+        if "${tool}" excepted "${REPO}"; then excepted=true; fi
+        put excepted "${excepted}"
+
         # The outcome is read only from evaluations that started after this
         # moment, so a re-run decides on the evaluation it asked for, not on
         # one an earlier attempt left behind.
         since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        if ! message_id="$("${tool}" request "${body}" 2> "${RUNNER_TEMP}/evaluate-request.err")"; then
+        asked=0
+        message_id="$("${tool}" request "${body}" 2> "${RUNNER_TEMP}/evaluate-request.err")" || asked=$?
+        if [ "${asked}" -ne 0 ]; then
+          if [ "${asked}" -eq 3 ]; then put answered false; else put answered true; fi
           reason="$(tail -n1 "${RUNNER_TEMP}/evaluate-request.err")"
           put result not-requested
           put reason "${reason}"
@@ -135,6 +148,7 @@ runs:
 
         if [ "${WAIT}" != true ]; then
           put result requested
+          put answered true
           put reason "The API accepted the request (message ${message_id:-not named}); the evaluation runs after this job."
           exit 0
         fi
@@ -152,6 +166,7 @@ runs:
             exit 1 ;;
         esac
         put result "${verdict}"
+        if [ "${verdict}" = timeout ]; then put answered false; else put answered true; fi
         put run-id "$(sed -n 2p <<< "${out}")"
         put reason "$(sed -n 3p <<< "${out}")"
         echo "${verdict}: $(sed -n 3p <<< "${out}")"
