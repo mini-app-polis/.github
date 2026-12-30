@@ -1,3 +1,9 @@
+## [4.9.1](https://github.com/mini-app-polis/.github/compare/v4.9.0...v4.9.1) (2026-12-30)
+
+### Bug Fixes
+
+* **required:** run the deploy freeze from its own shared workflow ([8224e52](https://github.com/mini-app-polis/.github/commit/8224e525e88c1e9cdde2c6c1ab4801ea1214937a))
+
 # [4.9.0](https://github.com/mini-app-polis/.github/compare/v4.8.0...v4.9.0) (2026-12-30)
 
 ### Bug Fixes
